@@ -1,8 +1,9 @@
 locals {
   # Exposed as a local so the module tests can assert on the rendered text.
   shared_cloud_config = templatefile("${path.module}/../../../cloudinit/shared.tpl", {
-    ssh_authorized_key   = var.ssh_key_resource.public_key
-    audit_ssh_public_key = var.audit_ssh_public_key
+    ssh_authorized_key             = var.ssh_key_resource.public_key
+    additional_ssh_authorized_keys = var.additional_ssh_authorized_keys
+    audit_ssh_public_key           = var.audit_ssh_public_key
   })
 
   base_firewall_rules = [

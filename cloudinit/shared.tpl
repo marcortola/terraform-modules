@@ -20,6 +20,9 @@ users:
       - ALL=(ALL) NOPASSWD:ALL
     ssh_authorized_keys:
       - ${ssh_authorized_key}
+%{ for key in additional_ssh_authorized_keys ~}
+      - '${replace(key, "'", "''")}'
+%{ endfor ~}
 %{ if audit_ssh_public_key != null ~}
   - name: audit
     lock_passwd: true

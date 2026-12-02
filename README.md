@@ -254,7 +254,7 @@ Database/stateful servers with delete protection and automatic backups enabled.
 
 ```hcl
 module "database" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateful?ref=v1.12.0"
+  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateful?ref=v1.14.0"
 
   name       = "postgres"
   type       = "cx32"
@@ -270,6 +270,9 @@ module "database" {
   # Optional audit account for new servers (requires v1.11.0 or later).
   audit_ssh_public_key = trimspace(file("~/.ssh/audit.pub"))
 
+  # Optional extra kamal keys for new servers (requires v1.14.0 or later).
+  additional_ssh_authorized_keys = [trimspace(file("~/.ssh/id_ed25519.pub"))]
+
   # source_ips requires v1.9.0 or later; older versions silently ignore it and
   # open the port to all addresses.
   additional_firewall_rules = [
@@ -279,18 +282,19 @@ module "database" {
 }
 ```
 
-| Variable                    | Required | Default        | Description                          |
-|-----------------------------|----------|----------------|--------------------------------------|
-| `name`                      | yes      | -              | Name identifier                      |
-| `type`                      | yes      | -              | Server type (cx22, cx32, cx42, etc.) |
-| `network_id`                | yes      | -              | VPC ID from network module           |
-| `ssh_key_resource`          | yes      | -              | hcloud_ssh_key resource              |
-| `zone`                      | no       | `nbg1`         | Datacenter                           |
-| `instances_count`           | no       | `1`            | Number of servers                    |
-| `os`                        | no       | `ubuntu-24.04` | OS image                             |
-| `enable_backups`            | no       | `true`         | Enable Hetzner backups               |
-| `additional_firewall_rules` | no       | `[]`           | Extra rules to open (see below)      |
-| `audit_ssh_public_key`      | no       | `null`         | Audit account key (see below)        |
+| Variable                         | Required | Default        | Description                          |
+|----------------------------------|----------|----------------|--------------------------------------|
+| `name`                           | yes      | -              | Name identifier                      |
+| `type`                           | yes      | -              | Server type (cx22, cx32, cx42, etc.) |
+| `network_id`                     | yes      | -              | VPC ID from network module           |
+| `ssh_key_resource`               | yes      | -              | hcloud_ssh_key resource              |
+| `zone`                           | no       | `nbg1`         | Datacenter                           |
+| `instances_count`                | no       | `1`            | Number of servers                    |
+| `os`                             | no       | `ubuntu-24.04` | OS image                             |
+| `enable_backups`                 | no       | `true`         | Enable Hetzner backups               |
+| `additional_firewall_rules`      | no       | `[]`           | Extra rules to open (see below)      |
+| `audit_ssh_public_key`           | no       | `null`         | Audit account key (see below)        |
+| `additional_ssh_authorized_keys` | no       | `[]`           | Extra kamal keys (see below)         |
 
 | Output               | Description                       |
 |----------------------|-----------------------------------|
@@ -309,6 +313,9 @@ module "database" {
 - `audit_ssh_public_key` adds a locked `audit` account to cloud-init (see
   [Audit account](#audit-account)); it only affects newly created servers, since
   `user_data` is in `ignore_changes`
+- `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
+  through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
+  newly created servers, since `user_data` is in `ignore_changes`
 
 ---
 
@@ -318,7 +325,7 @@ Web/application servers designed for ephemeral workloads.
 
 ```hcl
 module "web" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateless?ref=v1.12.0"
+  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateless?ref=v1.14.0"
 
   name       = "web"
   type       = "cx22"
@@ -332,6 +339,9 @@ module "web" {
 
   # Optional audit account for new servers (requires v1.11.0 or later).
   audit_ssh_public_key = trimspace(file("~/.ssh/audit.pub"))
+
+  # Optional extra kamal keys for new servers (requires v1.14.0 or later).
+  additional_ssh_authorized_keys = [trimspace(file("~/.ssh/id_ed25519.pub"))]
 
   # Accept HTTP and HTTPS only from these CIDR blocks (default: all addresses).
   # Port 937 (SSH) stays open to all. web_source_ips and per-rule source_ips
@@ -371,20 +381,21 @@ module "worker" {
 }
 ```
 
-| Variable                    | Required | Default                  | Description                                  |
-|-----------------------------|----------|--------------------------|----------------------------------------------|
-| `name`                      | yes      | -                        | Name identifier                              |
-| `type`                      | yes      | -                        | Server type                                  |
-| `network_id`                | yes      | -                        | VPC ID from network module                   |
-| `ssh_key_resource`          | yes      | -                        | hcloud_ssh_key resource                      |
-| `zone`                      | no       | `nbg1`                   | Datacenter                                   |
-| `instances_count`           | no       | `1`                      | Number of servers                            |
-| `os`                        | no       | `ubuntu-24.04`           | OS image                                     |
-| `prevent_destroy`           | no       | `false`                  | Enable delete protection                     |
-| `enable_web_ports`          | no       | `true`                   | Open ports 80 and 443 (see below)            |
-| `web_source_ips`            | no       | `["0.0.0.0/0", "::/0"]`  | CIDR blocks allowed on ports 80 and 443      |
-| `additional_firewall_rules` | no       | `[]`                     | Extra rules to open (see below)              |
-| `audit_ssh_public_key`      | no       | `null`                   | Audit account key (see below)                |
+| Variable                         | Required | Default                  | Description                                  |
+|----------------------------------|----------|--------------------------|----------------------------------------------|
+| `name`                           | yes      | -                        | Name identifier                              |
+| `type`                           | yes      | -                        | Server type                                  |
+| `network_id`                     | yes      | -                        | VPC ID from network module                   |
+| `ssh_key_resource`               | yes      | -                        | hcloud_ssh_key resource                      |
+| `zone`                           | no       | `nbg1`                   | Datacenter                                   |
+| `instances_count`                | no       | `1`                      | Number of servers                            |
+| `os`                             | no       | `ubuntu-24.04`           | OS image                                     |
+| `prevent_destroy`                | no       | `false`                  | Enable delete protection                     |
+| `enable_web_ports`               | no       | `true`                   | Open ports 80 and 443 (see below)            |
+| `web_source_ips`                 | no       | `["0.0.0.0/0", "::/0"]`  | CIDR blocks allowed on ports 80 and 443      |
+| `additional_firewall_rules`      | no       | `[]`                     | Extra rules to open (see below)              |
+| `audit_ssh_public_key`           | no       | `null`                   | Audit account key (see below)                |
+| `additional_ssh_authorized_keys` | no       | `[]`                     | Extra kamal keys (see below)                 |
 
 | Output               | Description                       |
 |----------------------|-----------------------------------|
@@ -406,6 +417,9 @@ module "worker" {
 - `audit_ssh_public_key` adds a locked `audit` account to cloud-init (see
   [Audit account](#audit-account)); it only affects newly created servers, since
   `user_data` is in `ignore_changes`
+- `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
+  through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
+  newly created servers, since `user_data` is in `ignore_changes`
 
 ---
 
@@ -679,6 +693,21 @@ All servers are provisioned with cloud-init that:
 ssh -p 937 kamal@<server-ip>
 ```
 
+### Extra kamal keys
+
+`kamal` gets `ssh_key_resource`'s key, which is also the server's Hetzner `ssh_keys` entry.
+Both server modules take an optional `additional_ssh_authorized_keys` list (v1.14.0 or later)
+to authorize more keys for `kamal`, for example a personal key next to a CI-only
+`ssh_key_resource`. Each entry must be a single line starting with `ssh-`, with no newline,
+so wrap `file()` in `trimspace()`. Cloud-init writes them to `kamal`'s `ssh_authorized_keys`
+after `ssh_key_resource`'s key, in list order.
+
+The keys go through cloud-init only, never the server's `ssh_keys`, so they only take
+effect on newly created servers: `user_data` is in `ignore_changes`, so setting or changing
+the list never touches or replaces existing servers. Add or remove a key on an existing
+server by hand: removing it from the list does not revoke it there. An empty list leaves
+the rendered cloud-init unchanged.
+
 ### Audit account
 
 Both server modules take an optional `audit_ssh_public_key` (v1.11.0 or later). It must
@@ -702,7 +731,8 @@ installer runs, every `audit` login fails closed because the forced command does
 
 Like the rest of cloud-init, this only takes effect on newly created servers: `user_data`
 is in `ignore_changes`, so setting or changing the key never touches existing servers.
-With the variable unset, the rendered cloud-init is byte-identical to v1.10.0's.
+With the variable unset and `additional_ssh_authorized_keys` empty, the rendered cloud-init
+is byte-identical to v1.10.0's.
 
 ---
 
