@@ -98,3 +98,15 @@ variable "audit_ssh_public_key" {
     error_message = "audit_ssh_public_key must be null or a single line starting with \"ssh-\" (no newline)."
   }
 }
+
+variable "additional_ssh_authorized_keys" {
+  description = "Optional extra SSH public keys for the `kamal` user, written by cloud-init after ssh_key_resource's key in list order (for example a personal key next to a CI-only ssh_key_resource). Each entry is one line starting with `ssh-` and no trailing newline (wrap file() in trimspace()). Applies only on fresh hosts (user_data is in ignore_changes): it never changes existing servers or the server's hcloud ssh_keys. An empty list renders the same cloud-init as before."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for key in var.additional_ssh_authorized_keys : can(regex("^ssh-[^[:cntrl:]]*$", key))])
+    error_message = "Each additional_ssh_authorized_keys entry must be a single line starting with \"ssh-\" (no newline)."
+  }
+}
