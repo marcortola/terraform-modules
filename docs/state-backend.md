@@ -8,10 +8,12 @@ encrypts state and plan files with a passphrase. Plans and applies run on a work
 validates and tests, with no credential. A root writes the values a deploy reads as GitHub
 Actions variables ([Deploy variables](#deploy-variables)).
 
-[`examples/r2-root`](../examples/r2-root) holds the blocks below and is checked by CI the way an
-infrastructure repository's CI checks its roots (`tofu fmt -check -recursive`, then
-`tofu init -backend=false`, `tofu validate` and `tofu test`). Names use placeholders:
-`<project>`, `<root>`, `<account id>` (the Cloudflare account ID), `<owner>/<repo>`.
+[`examples/r2-root`](../examples/r2-root) holds the blocks below and its committed lock file, and
+is checked by CI the way an infrastructure repository's CI checks its roots
+(`tofu fmt -check -recursive`, then `tofu init -backend=false -lockfile=readonly -input=false`,
+`tofu validate` and `tofu test`). Names use placeholders: `<project>`, `<root>`, `<account>`
+(the Cloudflare account's name, `personal` or `virality`), `<account id>` (its ID),
+`<owner>/<repo>`.
 
 Docs checked on 2026-12-10 are listed under [Sources](#sources).
 
@@ -20,8 +22,8 @@ Docs checked on 2026-12-10 are listed under [Sources](#sources).
 | Credential                                  | Scope                                                       | Used by                        |
 |---------------------------------------------|-------------------------------------------------------------|--------------------------------|
 | R2 "Object Read & Write" token              | the project's state bucket                                  | `tofu-local apply` (Marc)      |
-| R2 "Object Read only" token                 | the project's state bucket                                  | `tofu-local plan`, drift check |
-| State passphrase                            | the project's roots                                         | both                           |
+| R2 "Object Read only" token                 | per Cloudflare account: every state bucket in the account   | `tofu-local plan`, drift check |
+| State passphrase                            | per Cloudflare account: every root whose bucket is in it    | both                           |
 | Provider write tokens (Hetzner, Cloudflare) | the project                                                 | `tofu-local apply`             |
 | Provider read tokens (Hetzner, Cloudflare)  | the project                                                 | `tofu-local plan`, drift check |
 | GitHub fine-grained write token             | per owner: Environments and Variables write                 | `tofu-local apply`             |
@@ -30,14 +32,12 @@ Docs checked on 2026-12-10 are listed under [Sources](#sources).
 Marc creates every value straight into 1Password; the agent receives only `op://` references,
 through the repository's [`.tofu-local.env`](#tofu-localenv), and never reads a value.
 
-**One read token per project, not per account.** R2 lets an "Object Read only" or "Object Read &
-Write" token be scoped to a set of buckets when it is created. Cloudflare documents no way to
-change that set on an existing token, and the Secret Access Key is shown once, at creation. A
-token per Cloudflare account covering every state bucket would therefore need replacing, with its
-1Password item and every copy of it, each time a project is added. Each project gets its own read
-token and passphrase instead. If the dashboard turns out to edit an existing token's buckets while
-its Access Key ID and secret stay valid (confirmed by a `tofu-local plan` on a root in every
-bucket it covers), the read tokens can be folded into one per account.
+**One read token and one passphrase per Cloudflare account.** The readers, the agent's plans and
+the weekly drift check, are the same for every project, so each Cloudflare account has one
+"Object Read only" token scoped to its state buckets and one passphrase: two of each in all,
+instead of one per project. Write tokens stay per project, so a leaked write token can alter or
+delete one bucket's state, and reads it only as ciphertext. A new project's bucket joins the
+account's read token as in [Adding a bucket to the read token](#adding-a-bucket-to-the-read-token).
 
 **GitHub tokens.** A fine-grained personal access token has one resource owner, so each owner
 (user or organisation) whose repositories receive deploy variables gets its own read and write
@@ -54,13 +54,62 @@ granted.
    Account API token: permission "Object Read & Write", applied to the `<project>-tfstate`
    bucket only. Save the Access Key ID and Secret Access Key to a new 1Password item at once;
    the secret is not shown again.
-3. **Read-only token.** The same, with permission "Object Read only", in its own item.
-4. **Passphrase.** A generated 1Password password of 32 characters or more (pbkdf2 requires at
-   least 16), in its own item. Losing it loses the state: there is no other copy of the key.
+3. **Read-only token.** The account's first state bucket: the same steps, with permission
+   "Object Read only", applied to `<project>-tfstate`, in an item named for the account
+   (`<account> R2 read`). Every later bucket in the account is added to that token instead
+   ([Adding a bucket to the read token](#adding-a-bucket-to-the-read-token)).
+4. **Passphrase.** The account's first state bucket only: a generated 1Password password of 32
+   characters or more (pbkdf2 requires at least 16), in its own item (`<account> state
+   passphrase`); every later project in the account reuses it. Losing it loses the state of
+   every root in the account: there is no other copy of the key.
 5. **Provider tokens.** Hetzner and Cloudflare read and write tokens for the project, and the
    owner's GitHub read and write tokens if they do not exist yet, each in its own item.
 6. Give the agent the `op://` references (vault, item, field), never the values. The agent
    writes them into the repository's `.tofu-local.env`.
+
+### Adding a bucket to the read token
+
+Cloudflare's docs describe no dashboard control that changes the buckets of an existing token
+(R2 API tokens and Account API tokens pages, checked 2026-12-10), but the API's "Update Token"
+(`PUT /accounts/{account_id}/tokens/{token_id}`) replaces a token's policies, and is separate
+from "Roll Token" (`PUT .../tokens/{token_id}/value`), the one call that issues a new value. An
+R2 token's Access Key ID is the token's ID and its Secret Access Key the SHA-256 of its value,
+so updating the policies leaves the S3 key pair in 1Password unchanged. That last step is
+inferred from the docs; the first bucket added confirms it (the check below).
+
+Marc runs it once per new bucket, with an API token holding `Account API Tokens Write` that he
+creates for the purpose (a 7-day expiry is enough) and keeps in 1Password. The token reaches
+`curl` through `op run` and a config on standard input, never an argument; `<read token id>` is
+the read token's Access Key ID. In a scratch directory outside any repository:
+
+```sh
+# cf-tokens.env holds one line:
+#   CLOUDFLARE_TOKENS_API="op://Infrastructure/<account> Cloudflare token admin/credential"
+cf() {
+  op run --account <1Password account> --env-file cf-tokens.env -- bash -c '
+    printf "header = \"Authorization: Bearer %s\"\n" "$CLOUDFLARE_TOKENS_API" |
+      curl --config - --silent --show-error --fail "$@"' cf "$@"
+}
+url="https://api.cloudflare.com/client/v4/accounts/<account id>/tokens/<read token id>"
+
+# The token's current settings, as the documented request body: no IDs, timestamps or metadata.
+cf "$url" | jq '.result
+  | {name, status, condition, expires_on, not_before,
+     policies: [.policies[] | {effect, resources, permission_groups: [.permission_groups[] | {id}]}]}
+  | with_entries(select(.value != null))' >read-token.json
+jq '.policies[].resources' read-token.json  # one policy, the account's state buckets
+
+jq '.policies[0].resources["com.cloudflare.edge.r2.bucket.<account id>_eu_<project>-tfstate"] = "*"' \
+  read-token.json >read-token.new.json
+cf --request PUT --header "Content-Type: application/json" --data-binary @read-token.new.json "$url" |
+  jq '.success'
+```
+
+The bucket resource is `com.cloudflare.edge.r2.bucket.<account id>_<jurisdiction>_<bucket>`,
+`eu` for these buckets. Check: once the new root has state, `tofu-local plan` on it and on a root
+in an existing bucket both run with the read pair. If the new root's plan is refused access, the
+update changed the key pair or missed the bucket: fall back to a read token per project and say
+so here.
 
 ## Backend block
 
@@ -99,7 +148,10 @@ terraform {
 - `skip_s3_checksum`: OpenTofu's docs give it for S3 APIs that do not validate AWS checksums.
 
 The backend reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from the environment, which
-`tofu-local` fills from the block it runs with. R2 has no object versioning
+`tofu-local` fills from the block it runs with. Those two variables hold the R2 key pair, so a
+root that also uses the `hashicorp/aws` provider passes that provider its AWS credentials
+explicitly (`access_key = var.aws_access_key_id` and the like), never from the environment, which
+would hand it the R2 pair. R2 has no object versioning
 (`PutBucketVersioning` is not implemented), so the bucket keeps no state history: a state lost
 to a bad apply is rebuilt with `import` blocks.
 
@@ -199,23 +251,34 @@ nix run github:marcortola/tofu-modules/<tag>#tofu-local -- unlock <root dir> <lo
 `.tofu-local.env`, resolves one block through `op run --env-file`, runs `tofu init` in the root
 and then:
 
-| Mode           | Block     | Does                                                                                                                       |
-|----------------|-----------|----------------------------------------------------------------------------------------------------------------------------|
-| `plan`         | `[plan]`  | `tofu plan -lock=false`; prints `apply in progress` and exits 3 instead when the root's `.tflock` exists                   |
-| `apply`        | `[apply]` | on a clean checkout whose `HEAD` is the fetched default branch: saves a plan, shows it, applies that plan file after "yes" |
-| `push-errored` | `[apply]` | `tofu state push errored.tfstate` after "yes", then deletes the file                                                       |
-| `unlock`       | `[apply]` | `tofu force-unlock` of the given lock ID after "yes"                                                                       |
+| Mode           | Block     | Does                                                                                                                        |
+|----------------|-----------|-----------------------------------------------------------------------------------------------------------------------------|
+| `plan`         | `[plan]`  | `tofu plan -lock=false`; prints `apply in progress` and exits 3 instead when the root's `.tflock` exists                    |
+| `apply`        | `[apply]` | on a clean checkout whose `HEAD` is the fetched default branch: saves a plan, shows it, applies that plan file after "yes"  |
+| `push-errored` | `[apply]` | after "yes": decrypts `errored.tfstate` with the root's passphrase, pushes it as the root's state, then deletes the file    |
+| `unlock`       | `[apply]` | `tofu force-unlock` of the given lock ID after "yes"                                                                        |
 
 Exit status: 0 done, 1 refused or failed, 2 usage, 3 apply in progress. An `apply` whose plan has
 no changes asks "Rewrite the state?" instead; anything but "yes" exits 0 with nothing applied.
+`apply`, `push-errored` and `unlock` read "yes" from a terminal only: run with input from a pipe
+or a file, they refuse before resolving any credential.
 
-`apply` refuses uncommitted changes, a `HEAD` behind, ahead of or diverged from `origin`'s
-default branch (fetched first), and a root holding `errored.tfstate`. A root whose lock file names
-the `integrations/github` provider is refused when its block maps no `GITHUB_TOKEN`;
-`GH_CONFIG_DIR` points at an empty temporary directory and any inherited `GITHUB_TOKEN` or
-`GH_TOKEN` is cleared, so the provider never falls back to the `gh` login. Only the default
-workspace is supported. `tofu-local` refuses to run under `set -x`; no value reaches an argument,
-a file or its own output, and `op` masks any value a child prints.
+`apply` refuses uncommitted changes and untracked files (whatever `status.showUntrackedFiles`
+says), an ignored `*.tf`, `*.tf.json`, `*.tfvars` or `*.tfvars.json` in the root (tofu loads an
+ignored `*.auto.tfvars` all the same; `.terraform/` aside), a `HEAD` behind, ahead of or diverged
+from `origin`'s default branch (fetched first), and a root holding `errored.tfstate`. Every mode
+but `plan` runs `tofu init -lockfile=readonly`, so only the committed lock file's providers run
+with write credentials.
+
+A root whose lock file names the `integrations/github` provider, from any registry, is refused
+when its block maps no `GITHUB_TOKEN`. `GH_PATH` names a missing file, so the provider's
+`gh auth token` fallback fails, `gh`'s keyring included, and `GH_CONFIG_DIR` points at an empty
+temporary directory. Before `op run`, `tofu-local` clears what the caller's shell could add:
+`TF_WORKSPACE`, `TF_DATA_DIR`, `TF_CLI_ARGS` and `TF_CLI_ARGS_*`, the `TF_LOG*` variables (a log
+can record a value), `AWS_*` credentials and profiles, `HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`,
+`GITHUB_TOKEN` and `GH_TOKEN`; only the env file supplies credentials. Only the default workspace
+is supported. `tofu-local` refuses to run under `set -x`; no value reaches an argument, a file or
+its own output, and `op` masks any value a child prints.
 
 `plan` checks the lock with a signed `HEAD` request on `<key>.tflock`, the credentials passed to
 `curl` on standard input. If the check cannot tell (no lock settings in the backend, a network
@@ -230,9 +293,9 @@ Committed at the top of the infrastructure repository. It holds references, neve
 account=my.1password.eu
 
 [plan]
-AWS_ACCESS_KEY_ID="op://Infrastructure/<project> R2 read/access key id"
-AWS_SECRET_ACCESS_KEY="op://Infrastructure/<project> R2 read/secret access key"
-TF_VAR_state_passphrase="op://Infrastructure/<project> state passphrase/password"
+AWS_ACCESS_KEY_ID="op://Infrastructure/<account> R2 read/access key id"
+AWS_SECRET_ACCESS_KEY="op://Infrastructure/<account> R2 read/secret access key"
+TF_VAR_state_passphrase="op://Infrastructure/<account> state passphrase/password"
 HCLOUD_TOKEN="op://Infrastructure/<project> Hetzner read/credential"
 CLOUDFLARE_API_TOKEN="op://Infrastructure/<project> Cloudflare read/credential"
 GITHUB_TOKEN="op://Infrastructure/<owner> GitHub read/token"
@@ -240,7 +303,7 @@ GITHUB_TOKEN="op://Infrastructure/<owner> GitHub read/token"
 [apply]
 AWS_ACCESS_KEY_ID="op://Infrastructure/<project> R2 read-write/access key id"
 AWS_SECRET_ACCESS_KEY="op://Infrastructure/<project> R2 read-write/secret access key"
-TF_VAR_state_passphrase="op://Infrastructure/<project> state passphrase/password"
+TF_VAR_state_passphrase="op://Infrastructure/<account> state passphrase/password"
 HCLOUD_TOKEN="op://Infrastructure/<project> Hetzner write/credential"
 CLOUDFLARE_API_TOKEN="op://Infrastructure/<project> Cloudflare write/credential"
 GITHUB_TOKEN="op://Infrastructure/<owner> GitHub write/token"
@@ -310,6 +373,10 @@ resource "github_actions_environment_variable" "deploy" {
 - **`KNOWN_HOSTS`** is built from a committed map of host public keys, one `[address]:port key`
   line per host, never from a scan at plan time. The `precondition` fails the plan when a server
   has no key in the map, so a new server cannot ship a `KNOWN_HOSTS` that refuses it.
+- **A public deploying repository** prints the `known-hosts` input in its run logs, so its
+  `KNOWN_HOSTS` holds hashed lines instead (ci-deploy README, "In a public repository"): each map
+  value is the whole line `ssh-keyscan -H -p 937 -t ed25519 <address>` prints, which hashes
+  `[address]:937`, and the root joins the values as they are, without the plain prefix.
 - **No environment.** A repository without environments (a private repository on GitHub Free)
   uses `github_actions_variable` with `repository`, `variable_name` and `value`.
 - **Variables set before the root owned them** are imported, not recreated:
@@ -336,10 +403,25 @@ resource "github_actions_environment_variable" "deploy" {
 
 **An apply could not save its state.** OpenTofu writes what it could not upload to
 `errored.tfstate` in the root, encrypted like the state, and `tofu-local apply` refuses to run
-while that file exists. Push it with `tofu-local push-errored <root>`, which runs
-`tofu state push errored.tfstate` and deletes the file once the push succeeds. `state push`
-refuses a state with another lineage or an older serial; if it does, stop and work out which
-state is right before anything else runs against the root.
+while that file exists. `tofu state push` reads its input as plaintext and refuses an encrypted
+file ("This state file is encrypted and can not be read without an encryption configuration"),
+so `tofu-local push-errored <root>` decrypts it first: it builds a throwaway root in a private
+temporary directory whose local state is `errored.tfstate` and whose encryption block is the one
+above (the same key provider and method names, plus an `unencrypted` fallback for a file written
+before the root was encrypted), runs `tofu state pull` there and pipes the result into
+`tofu state push -` in the root, which encrypts it again. The plaintext stays in memory and the
+pipe; nothing is pushed unless the pull succeeded, and the file is deleted once the push has.
+
+No `-force` is needed: OpenTofu writes `errored.tfstate` with the state's lineage and the serial
+it incremented before the upload that failed, and `state push` accepts a state of the same lineage
+with a higher serial. It refuses another lineage, an older serial, or the same serial with
+different content; if it does, stop and work out which state is right before anything else runs
+against the root. An apply that lost the backend usually could not release its lock either, so
+`push-errored` then fails to take the lock and prints its ID: once sure that apply has ended, run
+`tofu-local unlock <root> <lock id>` and then `push-errored` again. Checked on 2026-12-10 with
+OpenTofu 1.13.11 against a local S3 server: an apply cut off from it left an encrypted
+`errored.tfstate` (serial 3 over the remote's 1) and its lock; after `unlock`, `push-errored`
+pushed it without `-force`, and `tofu-local plan` read the pushed state with no changes.
 
 **A stale lock.** An apply killed mid-run leaves `<key>.tflock`: `tofu-local plan` keeps printing
 `apply in progress`, and an apply fails to take the lock, printing its ID. Only Marc removes it,
@@ -422,5 +504,38 @@ Checked on 2026-12-10.
   <https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens>
 - 1Password CLI `op run` (`--env-file`, masking, global `--account`):
   <https://www.1password.dev/cli/reference/commands/run>
+- OpenTofu source (v1.13.11), `state push` reading its input with encryption disabled, `state pull`
+  writing plaintext, `CheckValidImport` (same lineage and higher serial accepted without
+  `-force`), the serial incremented before the upload:
+  <https://github.com/opentofu/opentofu/blob/v1.13.11/internal/command/state_push.go>,
+  <https://github.com/opentofu/opentofu/blob/v1.13.11/internal/command/state_pull.go>,
+  <https://github.com/opentofu/opentofu/blob/v1.13.11/internal/states/statemgr/migrate.go>,
+  <https://github.com/opentofu/opentofu/blob/v1.13.11/internal/states/remote/state.go>
+- OpenTofu local backend (`path`): <https://opentofu.org/docs/language/settings/backends/local/>
+- OpenTofu `tofu init -lockfile=readonly`: <https://opentofu.org/docs/cli/commands/init/>
+- OpenTofu environment variables (`TF_CLI_ARGS`, `TF_CLI_ARGS_name`, `TF_DATA_DIR`,
+  `TF_WORKSPACE`): <https://opentofu.org/docs/cli/config/environment-variables/>; logging
+  (`TF_LOG`, `TF_LOG_CORE`, `TF_LOG_PROVIDER`, `TF_LOG_PATH`):
+  <https://opentofu.org/docs/internals/debugging/>
+- integrations/github provider v6.13.0, the `gh auth token` fallback run from `GH_PATH` and
+  ignored when it fails:
+  <https://github.com/integrations/terraform-provider-github/blob/v6.13.0/github/provider.go>;
+  `gh` reading its token from the environment, then its config, then the keyring:
+  <https://github.com/cli/cli/blob/trunk/internal/config/config.go>
+- Cloudflare Account API tokens (creation and verification only):
+  <https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/>; API
+  "Update Token" (`name` and `policies` required, `Account API Tokens Write`, no `value` in the
+  response): <https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/update/>;
+  "Token Details": <https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/get/>;
+  "Roll Token", the separate call that issues a new value:
+  <https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/subresources/value/methods/update/>
+- curl `--config -` (options read from standard input, kept out of the process table):
+  <https://curl.se/docs/manpage.html#-K>
+- OpenSSH `ssh-keyscan -H` hashing `[host]:port` for a non-default port:
+  <https://github.com/openssh/openssh-portable/blob/master/ssh-keyscan.c>; ci-deploy hashed
+  `KNOWN_HOSTS` in a public repository:
+  <https://github.com/marcortola/ci-deploy/blob/main/README.md>
+- Dependabot `opentofu`: updates `.terraform.lock.hcl` when present:
+  <https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories>
 - Dependabot supported ecosystems, `opentofu` (version updates, no security updates):
   <https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories>
