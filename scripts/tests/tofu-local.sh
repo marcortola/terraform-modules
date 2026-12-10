@@ -4,13 +4,14 @@
 #
 #   bash scripts/tests/tofu-local.sh
 #
-# Needs bash, git and jq. Exits non-zero when any case fails.
+# Needs bash, git, jq and util-linux's script, which gives tofu-local the terminal its
+# confirmations require. Exits non-zero when any case fails.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-# TOFU_LOCAL runs the tests against another build, such as the flake app.
-script=${TOFU_LOCAL:-$here/../tofu-local}
+script=$here/../tofu-local
 stubs=$here/stubs
+bash=$(command -v bash)
 
 STUB_REAL_GIT=$(command -v git)
 STUB_SECRET=stub-secret-7f3a9c
@@ -113,8 +114,19 @@ commit() {
   git -C "$repo" commit --quiet -m "$1"
 }
 
-# run_tl <stdin> <args>...: runs tofu-local from the clone with the stubs first on PATH.
+# run_tl <input> <args>...: runs tofu-local from the clone with the stubs first on PATH, on a
+# terminal (script) that receives <input> as typed lines.
 run_tl() {
+  local input=$1 command
+  shift
+  command=$(printf '%q ' "$script" "$@")
+  rc=0
+  (cd "$repo" && PATH="$stubs:$PATH" SHELL=$bash script -qec "$command" /dev/null) \
+    <<<"$input" >"$case_dir/out" 2>&1 || rc=$?
+}
+
+# run_piped <input> <args>...: the same with <input> on a pipe instead of a terminal.
+run_piped() {
   local input=$1
   shift
   rc=0
@@ -124,10 +136,14 @@ run_tl() {
 # --- plan ---
 
 new_case plan_reads_without_lock github
-GITHUB_TOKEN=inherited-token run_tl "" plan infra
+# Inherited credentials and settings never reach tofu: only the env file supplies them.
+GITHUB_TOKEN=inherited-token TF_WORKSPACE=staging HCLOUD_TOKEN=inherited-token run_tl "" plan infra
 assert_rc 0
 assert_has "$STUB_LOG/tofu.argv" "init -input=false"
+assert_lacks "$STUB_LOG/tofu.argv" "-lockfile=readonly"
 assert_has "$STUB_LOG/tofu.argv" "plan -input=false -lock=false"
+assert_has "$STUB_LOG/tofu.env" "gh_path=missing tf_workspace= hcloud_token="
+assert_lacks "$STUB_LOG/tofu.env" "=set"
 assert_has "$STUB_LOG/op.argv" "--account my.1password.eu run --env-file"
 assert_has "$STUB_LOG/op.env" "PLAN_ONLY=op://Infra/plan/only"
 assert_has "$STUB_LOG/op.env" "GITHUB_TOKEN=op://Infra/github-read/token"
@@ -148,16 +164,19 @@ assert_has "$case_dir/out" "apply in progress"
 assert_lacks "$STUB_LOG/tofu.argv" "plan "
 assert_no_secret
 
-new_case plan_refuses_github_root_without_token
-printf 'provider "registry.opentofu.org/integrations/github" {\n}\n' \
-  >>"$repo/infra/.terraform.lock.hcl"
-commit "github provider"
-# The caller's own token must not count: tofu-local unsets it before op run.
-GITHUB_TOKEN=inherited-token GH_TOKEN=inherited-token run_tl "" plan infra
-assert_rc 1
-assert_has "$case_dir/out" "GITHUB_TOKEN"
-assert_lacks "$STUB_LOG/tofu.argv" "plan "
-assert_no_secret
+# A lock file written by OpenTofu or by Terraform.
+for registry in registry.opentofu.org registry.terraform.io; do
+  new_case "plan_refuses_github_root_without_token ($registry)"
+  printf 'provider "%s/integrations/github" {\n}\n' "$registry" \
+    >>"$repo/infra/.terraform.lock.hcl"
+  commit "github provider"
+  # The caller's own token must not count: tofu-local unsets it before op run.
+  GITHUB_TOKEN=inherited-token GH_TOKEN=inherited-token run_tl "" plan infra
+  assert_rc 1
+  assert_has "$case_dir/out" "GITHUB_TOKEN"
+  assert_lacks "$STUB_LOG/tofu.argv" "plan "
+  assert_no_secret
+done
 
 new_case plan_refuses_xtrace
 rc=0
@@ -184,6 +203,31 @@ assert_rc 1
 assert_has "$case_dir/out" "uncommitted changes"
 assert_absent "$STUB_LOG/op.argv"
 
+new_case apply_refuses_untracked_file_hidden_by_config
+git -C "$repo" config status.showUntrackedFiles no
+echo "notes" >"$repo/infra/notes.txt"
+run_tl "yes" apply infra
+assert_rc 1
+assert_has "$case_dir/out" "uncommitted changes"
+assert_absent "$STUB_LOG/op.argv"
+
+# tofu loads *.auto.tfvars from the root, ignored or not.
+new_case apply_refuses_ignored_variable_file
+echo '*.tfvars' >>"$repo/.gitignore"
+commit "ignore tfvars"
+git -C "$repo" push --quiet origin main
+echo 'web_count = 9' >"$repo/infra/debug.auto.tfvars"
+run_tl "yes" apply infra
+assert_rc 1
+assert_has "$case_dir/out" "ignored configuration or variable files"
+assert_absent "$STUB_LOG/op.argv"
+
+new_case apply_refuses_piped_yes
+STUB_PLAN_RC=2 run_piped "yes" apply infra
+assert_rc 1
+assert_has "$case_dir/out" "needs a terminal"
+assert_absent "$STUB_LOG/op.argv"
+
 new_case apply_refuses_head_behind
 other=$case_dir/other
 git clone --quiet "$origin" "$other"
@@ -204,8 +248,13 @@ assert_has "$case_dir/out" "HEAD is ahead of origin/main"
 assert_absent "$STUB_LOG/op.argv"
 
 new_case apply_applies_the_saved_plan_after_yes github
+# Modules tofu init downloaded are ignored configuration that does not count.
+mkdir -p "$repo/infra/.terraform/modules/web"
+printf 'resource "terraform_data" "y" {}\n' >"$repo/infra/.terraform/modules/web/main.tf"
 STUB_PLAN_RC=2 run_tl "yes" apply infra
 assert_rc 0
+assert_has "$STUB_LOG/tofu.argv" "init -input=false -lockfile=readonly"
+assert_has "$STUB_LOG/tofu.env" "gh_path=missing"
 assert_has "$STUB_LOG/tofu.argv" "plan -input=false -detailed-exitcode -out="
 assert_lacks "$STUB_LOG/tofu.argv" "-lock=false"
 planfile=$(sed -n "s/^plan .*-out=//p" "$STUB_LOG/tofu.argv" 2>/dev/null || true)
@@ -238,13 +287,26 @@ assert_no_secret
 
 # --- recovery ---
 
-new_case push_errored_pushes_and_deletes_it
-echo '{}' >"$repo/infra/errored.tfstate"
+new_case push_errored_pushes_the_decrypted_state_and_deletes_it
+printf '%s
+' '{"version":4,"serial":8,"lineage":"errored-lineage"}' >"$repo/infra/errored.tfstate"
 run_tl "yes" push-errored infra
 assert_rc 0
-assert_has "$STUB_LOG/tofu.argv" "state push errored.tfstate"
+assert_has "$STUB_LOG/tofu.argv" "init -input=false -lockfile=readonly"
+assert_has "$STUB_LOG/tofu.argv" "state pull"
+assert_has "$STUB_LOG/tofu.argv" "state push -"
+assert_has "$STUB_LOG/pushed" '"lineage":"errored-lineage"'
 assert_absent "$repo/infra/errored.tfstate"
 assert_has "$STUB_LOG/op.env" "APPLY_ONLY"
+assert_no_secret
+
+new_case push_errored_pushes_nothing_when_the_pull_fails
+printf '%s
+' '{"version":4,"serial":8,"lineage":"errored-lineage"}' >"$repo/infra/errored.tfstate"
+STUB_PULL_RC=1 run_tl "yes" push-errored infra
+assert_rc 1
+assert_lacks "$STUB_LOG/tofu.argv" "state push"
+assert_has "$repo/infra/errored.tfstate" "errored-lineage"
 assert_no_secret
 
 new_case apply_refuses_while_errored_state_exists

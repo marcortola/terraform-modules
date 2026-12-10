@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
-# Stub of tofu: logs its arguments and what GH_CONFIG_DIR holds, and fakes the effects
-# tofu-local relies on (init's backend cache, plan's saved file and exit status).
+# Stub of tofu: logs its arguments, what GH_CONFIG_DIR holds, whether GH_PATH names a file and
+# which inherited variables are set (never their values), and fakes the effects tofu-local
+# relies on (init's backend cache, plan's saved file and exit status, state pull and push).
 set -euo pipefail
 printf '%s\n' "$*" >>"$STUB_LOG/tofu.argv"
 entries=$({ find "${GH_CONFIG_DIR:-/nonexistent}" -mindepth 1 2>/dev/null || true; } | wc -l)
-printf 'gh_config_dir=%s entries=%s\n' "${GH_CONFIG_DIR:-unset}" "$entries" >>"$STUB_LOG/tofu.env"
+gh_path="unset"
+if [[ -n ${GH_PATH:-} ]]; then
+  gh_path=present
+  [[ -e $GH_PATH ]] || gh_path=missing
+fi
+printf 'gh_config_dir=%s entries=%s gh_path=%s tf_workspace=%s hcloud_token=%s\n' \
+  "${GH_CONFIG_DIR:-unset}" "$entries" "$gh_path" "${TF_WORKSPACE+set}" "${HCLOUD_TOKEN+set}" \
+  >>"$STUB_LOG/tofu.env"
+if [[ $1 == -chdir=* ]]; then
+  cd "${1#-chdir=}"
+  shift
+fi
 case $1 in
   init)
     mkdir -p .terraform
@@ -18,5 +30,16 @@ case $1 in
       fi
     done
     exit "${STUB_PLAN_RC:-0}"
+    ;;
+  state)
+    case $2 in
+      # Prints the state the reader root's terraform.tfstate links to, as tofu state pull
+      # prints it decrypted, or fails with STUB_PULL_RC.
+      pull)
+        [[ ${STUB_PULL_RC:-0} -eq 0 ]] || exit "$STUB_PULL_RC"
+        cat terraform.tfstate
+        ;;
+      push) cat >>"$STUB_LOG/pushed" ;;
+    esac
     ;;
 esac

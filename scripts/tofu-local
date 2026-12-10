@@ -19,9 +19,11 @@
 #                 default branch. Saves a plan, shows it, and applies that plan file only
 #                 after "yes". A plan without changes is applied on "yes" too, which only
 #                 rewrites the state; anything else exits 0 with nothing applied.
-#   push-errored  the [apply] block; pushes the root's errored.tfstate after "yes", then
-#                 deletes it.
+#   push-errored  the [apply] block; after "yes", reads the root's errored.tfstate through the
+#                 root's encryption, pushes it as the root's state, then deletes it.
 #   unlock        the [apply] block; tofu force-unlock <lock id> after "yes".
+#
+# apply, push-errored and unlock take "yes" from a terminal only; piped input is refused.
 #
 # Exit status: 0 done, 1 refused or failed, 2 usage, 3 apply in progress.
 set -euo pipefail
@@ -55,11 +57,12 @@ record() {
 }
 
 # The integrations/github provider falls back to `gh auth token` without GITHUB_TOKEN; the
-# outer half points GH_CONFIG_DIR at an empty directory and unsets inherited tokens, and
-# this refuses a root that would need the fallback.
+# outer half points GH_PATH at a missing file and GH_CONFIG_DIR at an empty directory and
+# unsets inherited tokens, and this refuses a root that would need the fallback. Any registry
+# host counts, so a lock file Terraform wrote is caught too.
 require_github_token() {
   if [[ -f .terraform.lock.hcl ]] &&
-    grep -q '^provider "registry.opentofu.org/integrations/github"' .terraform.lock.hcl &&
+    grep -Eq '^provider "[^"/]+/integrations/github"' .terraform.lock.hcl &&
     [[ -z ${GITHUB_TOKEN:-} ]]; then
     die "this root uses the integrations/github provider and the block maps no GITHUB_TOKEN"
   fi
@@ -105,14 +108,54 @@ lock_state() {
   esac
 }
 
+# Fills the empty directory $1 with a root whose default local state is the root $2's
+# errored.tfstate (a symlink, which keeps the path out of HCL) and whose encryption block is
+# docs/state-backend.md's, with the same key provider and method names, plus an unencrypted
+# fallback for a file written before the root was encrypted. tofu state push reads its input
+# unencrypted, so tofu state pull from this root is what decrypts the file.
+write_errored_reader() {
+  ln -s "$2/errored.tfstate" "$1/terraform.tfstate"
+  cat >"$1/main.tf" <<'HCL'
+terraform {
+  encryption {
+    key_provider "pbkdf2" "state" {
+      passphrase = var.state_passphrase
+    }
+
+    method "aes_gcm" "state" {
+      keys = key_provider.pbkdf2.state
+    }
+
+    method "unencrypted" "plaintext" {}
+
+    state {
+      method = method.aes_gcm.state
+      fallback {
+        method = method.unencrypted.plaintext
+      }
+    }
+  }
+}
+
+variable "state_passphrase" {
+  type      = string
+  sensitive = true
+}
+HCL
+}
+
 inner() {
   local step=$1 root=$2
   cd "$root"
 
-  if [[ $step != apply-saved ]]; then
-    tofu init -input=false
-    require_default_workspace
-  fi
+  # The lock file is the reviewed one: only plan, which runs on any branch, may record a
+  # provider the lock file lacks.
+  case $step in
+    plan) tofu init -input=false ;;
+    apply-saved) ;;
+    *) tofu init -input=false -lockfile=readonly ;;
+  esac
+  [[ $step == apply-saved ]] || require_default_workspace
   require_github_token
 
   case $step in
@@ -143,7 +186,14 @@ inner() {
       record completed
       ;;
     push-errored)
-      tofu state push errored.tfstate
+      # $3 is an empty private directory. The plaintext state stays in this shell's memory
+      # and a pipe, never on disk, and nothing is pushed unless the pull succeeded.
+      local state
+      write_errored_reader "$3" "$root"
+      tofu -chdir="$3" init -input=false
+      state=$(tofu -chdir="$3" state pull)
+      [[ -n $state ]] || die "errored.tfstate holds no state"
+      printf '%s\n' "$state" | tofu state push -
       rm -f errored.tfstate
       record completed
       ;;
@@ -235,10 +285,25 @@ confirm() {
   [[ $answer == yes ]]
 }
 
+# The modes that ask for "yes" take it from a person: piped input is refused before any
+# credential is resolved.
+if [[ $mode != plan && ! -t 0 ]]; then
+  die "$mode needs a terminal to confirm"
+fi
+
 if [[ $mode == apply ]]; then
   [[ ! -e $root/errored.tfstate ]] ||
     die "$root/errored.tfstate exists: push it with '$prog push-errored' first"
-  [[ -z $(git -C "$top" status --porcelain) ]] || die "the checkout has uncommitted changes"
+  # Untracked files count whatever status.showUntrackedFiles says, and so do ignored files
+  # tofu would load from the root (an ignored *.auto.tfvars, say), the provider and module
+  # cache in .terraform/ aside.
+  changes=$(git -C "$top" status --porcelain --untracked-files=all) ||
+    die "could not read the checkout's status"
+  [[ -z $changes ]] || die "the checkout has uncommitted changes"
+  ignored=$(git -C "$root" ls-files --others --ignored --exclude-standard -- \
+    '*.tf' '*.tf.json' '*.tfvars' '*.tfvars.json' ':(exclude,glob)**/.terraform/**') ||
+    die "could not list the root's ignored files"
+  [[ -z $ignored ]] || die "the root holds ignored configuration or variable files"
   default_branch=$(git -C "$top" ls-remote --symref origin HEAD |
     sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p')
   [[ -n $default_branch ]] || die "could not read origin's default branch"
@@ -266,9 +331,17 @@ trap 'rm -rf "$work"' EXIT
 printf '%s\n' "${refs[@]}" >"$work/refs.env"
 mkdir "$work/gh"
 export GH_CONFIG_DIR=$work/gh
+# The provider runs `$GH_PATH auth token`; a missing file fails that fallback, keyring
+# included, which an empty GH_CONFIG_DIR alone does not.
+export GH_PATH=$work/no-gh
 export TOFU_LOCAL_STATUS=$work/status
 export TF_INPUT=0
-unset GITHUB_TOKEN GH_TOKEN
+# Only the env file supplies credentials, and nothing inherited selects another workspace or
+# data directory, adds arguments, or turns on logging that could record a value.
+unset TF_WORKSPACE TF_DATA_DIR TF_LOG TF_LOG_PATH TF_LOG_CORE TF_LOG_PROVIDER \
+  AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_CONFIG_FILE \
+  AWS_SHARED_CREDENTIALS_FILE HCLOUD_TOKEN CLOUDFLARE_API_TOKEN GITHUB_TOKEN GH_TOKEN
+unset "${!TF_CLI_ARGS@}"
 
 self=$(readlink -f "${BASH_SOURCE[0]}")
 
@@ -312,7 +385,8 @@ case $mode in
     ;;
   push-errored)
     confirm "Push $root/errored.tfstate over the root's state?" || die "not pushed"
-    in_op push-errored "$root"
+    mkdir "$work/errored"
+    in_op push-errored "$root" "$work/errored"
     [[ $(status) == completed ]] || die "push did not complete"
     ;;
   unlock)
