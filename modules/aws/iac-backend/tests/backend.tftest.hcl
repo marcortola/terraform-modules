@@ -26,7 +26,7 @@ run "buckets_are_named_by_project_and_account" {
   command = plan
 
   assert {
-    condition = sort([for bucket in aws_s3_bucket.this : bucket.bucket]) == tolist([
+    condition = sort([for bucket in aws_s3_bucket.buckets : bucket.bucket]) == tolist([
       "alpha-tfstate-111111111111",
       "beta-tfstate-111111111111",
       "inventory-111111111111",
@@ -36,30 +36,30 @@ run "buckets_are_named_by_project_and_account" {
   }
 
   assert {
-    condition     = sort([for alias in aws_kms_alias.this : alias.name]) == tolist(["alias/alpha-tfstate", "alias/beta-tfstate", "alias/org-state"])
+    condition     = sort([for alias in aws_kms_alias.key_aliases : alias.name]) == tolist(["alias/alpha-tfstate", "alias/beta-tfstate", "alias/org-state"])
     error_message = "Expected one key alias per project and alias/org-state."
   }
 
   assert {
-    condition     = alltrue([for versioning in aws_s3_bucket_versioning.this : versioning.versioning_configuration[0].status == "Enabled"])
+    condition     = alltrue([for versioning in aws_s3_bucket_versioning.buckets : versioning.versioning_configuration[0].status == "Enabled"])
     error_message = "Every bucket must have versioning on."
   }
 
   assert {
-    condition     = alltrue([for controls in aws_s3_bucket_ownership_controls.this : controls.rule[0].object_ownership == "BucketOwnerEnforced"])
+    condition     = alltrue([for controls in aws_s3_bucket_ownership_controls.buckets : controls.rule[0].object_ownership == "BucketOwnerEnforced"])
     error_message = "Every bucket must disable ACLs with BucketOwnerEnforced."
   }
 
   assert {
     condition = alltrue([
-      for block in aws_s3_bucket_public_access_block.this :
+      for block in aws_s3_bucket_public_access_block.buckets :
       block.block_public_acls && block.block_public_policy && block.ignore_public_acls && block.restrict_public_buckets
     ])
     error_message = "Every bucket must block all public access."
   }
 
   assert {
-    condition     = output.guarded_bucket_arns == sort([for bucket in aws_s3_bucket.this : bucket.arn])
+    condition     = output.guarded_bucket_arns == sort([for bucket in aws_s3_bucket.buckets : bucket.arn])
     error_message = "guarded_bucket_arns must list every state, inventory and org-state bucket."
   }
 
@@ -75,19 +75,19 @@ run "lifecycle_expires_noncurrent_versions_and_uploads" {
   assert {
     condition = alltrue([
       for key in ["alpha-tfstate", "beta-tfstate", "org-state"] :
-      one([for rule in aws_s3_bucket_lifecycle_configuration.this[key].rule : rule.noncurrent_version_expiration[0].noncurrent_days if rule.id == "expire-noncurrent-versions"]) == 90
+      one([for rule in aws_s3_bucket_lifecycle_configuration.buckets[key].rule : rule.noncurrent_version_expiration[0].noncurrent_days if rule.id == "expire-noncurrent-versions"]) == 90
     ])
     error_message = "State and org-state noncurrent versions must expire after 90 days."
   }
 
   assert {
-    condition     = one([for rule in aws_s3_bucket_lifecycle_configuration.this["inventory"].rule : rule.noncurrent_version_expiration[0].noncurrent_days if rule.id == "expire-noncurrent-versions"]) == 30
+    condition     = one([for rule in aws_s3_bucket_lifecycle_configuration.buckets["inventory"].rule : rule.noncurrent_version_expiration[0].noncurrent_days if rule.id == "expire-noncurrent-versions"]) == 30
     error_message = "Inventory noncurrent versions must expire after 30 days."
   }
 
   assert {
     condition = alltrue([
-      for configuration in aws_s3_bucket_lifecycle_configuration.this :
+      for configuration in aws_s3_bucket_lifecycle_configuration.buckets :
       one([for rule in configuration.rule : rule.abort_incomplete_multipart_upload[0].days_after_initiation if rule.id == "abort-incomplete-multipart-uploads"]) == 7
     ])
     error_message = "Incomplete multipart uploads must be aborted after 7 days in every bucket."
@@ -100,24 +100,24 @@ run "state_buckets_use_their_project_key_without_bucket_key" {
   assert {
     condition = alltrue([
       for key in ["alpha-tfstate", "beta-tfstate", "org-state"] :
-      one(one(aws_s3_bucket_server_side_encryption_configuration.this[key].rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
-      && one(one(aws_s3_bucket_server_side_encryption_configuration.this[key].rule).apply_server_side_encryption_by_default).kms_master_key_id == aws_kms_key.this[key].arn
+      one(one(aws_s3_bucket_server_side_encryption_configuration.buckets[key].rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
+      && one(one(aws_s3_bucket_server_side_encryption_configuration.buckets[key].rule).apply_server_side_encryption_by_default).kms_master_key_id == aws_kms_key.keys[key].arn
     ])
     error_message = "Each state bucket and the org-state bucket must use SSE-KMS with its own key."
   }
 
   assert {
-    condition     = alltrue([for configuration in aws_s3_bucket_server_side_encryption_configuration.this : one(configuration.rule).bucket_key_enabled == false])
+    condition     = alltrue([for configuration in aws_s3_bucket_server_side_encryption_configuration.buckets : one(configuration.rule).bucket_key_enabled == false])
     error_message = "No bucket may use an S3 Bucket Key, so every decrypt is its own KMS event."
   }
 
   assert {
-    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.this["inventory"].rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
+    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.buckets["inventory"].rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
     error_message = "The inventory bucket must use SSE-S3."
   }
 
   assert {
-    condition     = alltrue([for key in aws_kms_key.this : key.enable_key_rotation])
+    condition     = alltrue([for key in aws_kms_key.keys : key.enable_key_rotation])
     error_message = "Every key must rotate."
   }
 }
@@ -127,7 +127,7 @@ run "key_policy_grants_use_only_to_project_roles_and_administrator" {
 
   assert {
     condition = one([
-      for statement in jsondecode(aws_kms_key.this["alpha-tfstate"].policy).Statement : statement.Principal.AWS
+      for statement in jsondecode(aws_kms_key.keys["alpha-tfstate"].policy).Statement : statement.Principal.AWS
       if statement.Sid == "UseByProjectRoles"
       ]) == [
       "arn:aws:iam::111111111111:role/alpha-infrastructure-tofu-plan",
@@ -138,7 +138,7 @@ run "key_policy_grants_use_only_to_project_roles_and_administrator" {
 
   assert {
     condition = one([
-      for statement in jsondecode(aws_kms_key.this["beta-tfstate"].policy).Statement : statement.Principal.AWS
+      for statement in jsondecode(aws_kms_key.keys["beta-tfstate"].policy).Statement : statement.Principal.AWS
       if statement.Sid == "UseByProjectRoles"
     ]) == ["arn:aws:iam::111111111111:role/beta-infrastructure-tofu-apply"]
     error_message = "Another project's roles must not appear in a project key's policy."
@@ -146,7 +146,7 @@ run "key_policy_grants_use_only_to_project_roles_and_administrator" {
 
   assert {
     condition = alltrue([
-      for key in aws_kms_key.this : one([
+      for key in aws_kms_key.keys : one([
         for statement in jsondecode(key.policy).Statement : statement.Condition.ArnLike["aws:PrincipalArn"]
         if statement.Sid == "UseByAdministrator"
       ]) == "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_iac-admin_*"
@@ -156,7 +156,7 @@ run "key_policy_grants_use_only_to_project_roles_and_administrator" {
 
   assert {
     condition = alltrue(flatten([
-      for key in aws_kms_key.this : [
+      for key in aws_kms_key.keys : [
         for statement in jsondecode(key.policy).Statement : (
           statement.Effect == "Allow"
           && (statement.Sid == "UseByProjectRoles" || statement.Sid == "UseByAdministrator")
@@ -170,7 +170,7 @@ run "key_policy_grants_use_only_to_project_roles_and_administrator" {
 
   assert {
     condition = alltrue([
-      for key in aws_kms_key.this : length(setintersection(
+      for key in aws_kms_key.keys : length(setintersection(
         toset(one([for statement in jsondecode(key.policy).Statement : statement.Action if statement.Sid == "AccountAdministration"])),
         toset(["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", "kms:CreateGrant", "kms:ReEncryptFrom"]),
       )) == 0
@@ -179,7 +179,7 @@ run "key_policy_grants_use_only_to_project_roles_and_administrator" {
   }
 
   assert {
-    condition     = length([for statement in jsondecode(aws_kms_key.this["org-state"].policy).Statement : statement if statement.Sid == "UseByProjectRoles"]) == 0
+    condition     = length([for statement in jsondecode(aws_kms_key.keys["org-state"].policy).Statement : statement if statement.Sid == "UseByProjectRoles"]) == 0
     error_message = "No project role may use the org-state key."
   }
 }
@@ -189,7 +189,7 @@ run "bucket_policies_deny_insecure_transport_other_accounts_and_org_state_writes
 
   assert {
     condition = alltrue([
-      for key, policy in aws_s3_bucket_policy.this : one([
+      for key, policy in aws_s3_bucket_policy.buckets : one([
         for statement in jsondecode(policy.policy).Statement : statement.Effect == "Deny" && statement.Condition.Bool["aws:SecureTransport"] == "false"
         if statement.Sid == "DenyInsecureTransport"
       ])
@@ -199,7 +199,7 @@ run "bucket_policies_deny_insecure_transport_other_accounts_and_org_state_writes
 
   assert {
     condition = alltrue([
-      for key, policy in aws_s3_bucket_policy.this : one([
+      for key, policy in aws_s3_bucket_policy.buckets : one([
         for statement in jsondecode(policy.policy).Statement : statement.Effect == "Deny" && statement.Condition.StringNotEquals["aws:PrincipalAccount"] == "111111111111"
         if statement.Sid == "DenyOtherAccounts"
       ])
@@ -209,7 +209,7 @@ run "bucket_policies_deny_insecure_transport_other_accounts_and_org_state_writes
 
   assert {
     condition = one([
-      for statement in jsondecode(aws_s3_bucket_policy.this["org-state"].policy).Statement : (
+      for statement in jsondecode(aws_s3_bucket_policy.buckets["org-state"].policy).Statement : (
         statement.Effect == "Deny"
         && contains(statement.Action, "s3:PutObject")
         && statement.Condition.ArnNotLike["aws:PrincipalArn"] == "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_iac-admin_*"
@@ -222,7 +222,7 @@ run "bucket_policies_deny_insecure_transport_other_accounts_and_org_state_writes
   assert {
     condition = alltrue([
       for key in ["alpha-tfstate", "beta-tfstate", "inventory"] :
-      length([for statement in jsondecode(aws_s3_bucket_policy.this[key].policy).Statement : statement if statement.Sid == "DenyWritesExceptAdministrator"]) == 0
+      length([for statement in jsondecode(aws_s3_bucket_policy.buckets[key].policy).Statement : statement if statement.Sid == "DenyWritesExceptAdministrator"]) == 0
     ])
     error_message = "Only the org-state bucket restricts writes to the administrator."
   }

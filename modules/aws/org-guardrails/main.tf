@@ -3,7 +3,7 @@ data "aws_caller_identity" "current" {}
 data "aws_region" "current" {}
 
 # SCPs need all features; a consolidated-billing organisation cannot attach them.
-data "aws_organizations_organization" "this" {
+data "aws_organizations_organization" "organization" {
   lifecycle {
     postcondition {
       condition     = self.feature_set == "ALL"
@@ -14,7 +14,7 @@ data "aws_organizations_organization" "this" {
 
 # Identity Center is regional: this lists only the provider region's instance, and
 # docs/state-backend.md enables it in eu-central-1 with every other resource.
-data "aws_ssoadmin_instances" "this" {
+data "aws_ssoadmin_instances" "identity_center" {
   lifecycle {
     postcondition {
       condition     = length(self.arns) == 1
@@ -25,11 +25,11 @@ data "aws_ssoadmin_instances" "this" {
 
 locals {
   account_id        = data.aws_caller_identity.current.account_id
-  organization_id   = data.aws_organizations_organization.this.id
+  organization_id   = data.aws_organizations_organization.organization.id
   trail_name        = "organization-trail"
   trail_arn         = "arn:aws:cloudtrail:${data.aws_region.current.region}:${local.account_id}:trail/${local.trail_name}"
   iac_object_arns   = [for arn in var.iac_bucket_arns : "${arn}/*"]
-  sso_instance_arn  = tolist(data.aws_ssoadmin_instances.this.arns)[0]
+  sso_instance_arn  = tolist(data.aws_ssoadmin_instances.identity_center.arns)[0]
   trail_bucket_name = "organization-trail-${local.account_id}"
 }
 
@@ -218,7 +218,7 @@ resource "aws_organizations_policy" "deny_leave" {
 
 resource "aws_organizations_policy_attachment" "deny_leave" {
   policy_id = aws_organizations_policy.deny_leave.id
-  target_id = data.aws_organizations_organization.this.roots[0].id
+  target_id = data.aws_organizations_organization.organization.roots[0].id
 }
 
 resource "aws_organizations_policy" "iac_guardrails" {

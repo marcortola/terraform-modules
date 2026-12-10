@@ -231,7 +231,7 @@ run "refuses_organisation_without_all_features" {
   command = plan
 
   override_data {
-    target = data.aws_organizations_organization.this
+    target = data.aws_organizations_organization.organization
     values = {
       id          = "o-exampleorg1"
       feature_set = "CONSOLIDATED_BILLING"
@@ -239,21 +239,21 @@ run "refuses_organisation_without_all_features" {
     }
   }
 
-  expect_failures = [data.aws_organizations_organization.this]
+  expect_failures = [data.aws_organizations_organization.organization]
 }
 
 run "refuses_region_without_identity_center" {
   command = plan
 
   override_data {
-    target = data.aws_ssoadmin_instances.this
+    target = data.aws_ssoadmin_instances.identity_center
     values = {
       arns               = []
       identity_store_ids = []
     }
   }
 
-  expect_failures = [data.aws_ssoadmin_instances.this]
+  expect_failures = [data.aws_ssoadmin_instances.identity_center]
 }
 
 run "rejects_wildcard_bucket_arn" {

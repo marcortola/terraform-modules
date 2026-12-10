@@ -66,7 +66,7 @@ locals {
   key_use_actions = ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey"]
 }
 
-resource "aws_kms_key" "this" {
+resource "aws_kms_key" "keys" {
   for_each = local.keys
 
   description             = "OpenTofu state: ${each.key}"
@@ -112,14 +112,14 @@ resource "aws_kms_key" "this" {
   }
 }
 
-resource "aws_kms_alias" "this" {
+resource "aws_kms_alias" "key_aliases" {
   for_each = local.keys
 
   name          = "alias/${each.key}"
-  target_key_id = aws_kms_key.this[each.key].key_id
+  target_key_id = aws_kms_key.keys[each.key].key_id
 }
 
-resource "aws_s3_bucket" "this" {
+resource "aws_s3_bucket" "buckets" {
   for_each = local.buckets
 
   bucket = "${each.key}-${local.account_id}"
@@ -129,25 +129,25 @@ resource "aws_s3_bucket" "this" {
   }
 }
 
-resource "aws_s3_bucket_versioning" "this" {
+resource "aws_s3_bucket_versioning" "buckets" {
   for_each = local.buckets
 
-  bucket = aws_s3_bucket.this[each.key].id
+  bucket = aws_s3_bucket.buckets[each.key].id
 
   versioning_configuration {
     status = "Enabled"
   }
 }
 
-resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
+resource "aws_s3_bucket_server_side_encryption_configuration" "buckets" {
   for_each = local.buckets
 
-  bucket = aws_s3_bucket.this[each.key].id
+  bucket = aws_s3_bucket.buckets[each.key].id
 
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm     = each.value.kms_key == null ? "AES256" : "aws:kms"
-      kms_master_key_id = each.value.kms_key == null ? null : aws_kms_key.this[each.value.kms_key].arn
+      kms_master_key_id = each.value.kms_key == null ? null : aws_kms_key.keys[each.value.kms_key].arn
     }
 
     # No S3 Bucket Key: every object read is then its own KMS Decrypt event in CloudTrail.
@@ -155,10 +155,10 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
   }
 }
 
-resource "aws_s3_bucket_public_access_block" "this" {
+resource "aws_s3_bucket_public_access_block" "buckets" {
   for_each = local.buckets
 
-  bucket = aws_s3_bucket.this[each.key].id
+  bucket = aws_s3_bucket.buckets[each.key].id
 
   block_public_acls       = true
   block_public_policy     = true
@@ -166,20 +166,20 @@ resource "aws_s3_bucket_public_access_block" "this" {
   restrict_public_buckets = true
 }
 
-resource "aws_s3_bucket_ownership_controls" "this" {
+resource "aws_s3_bucket_ownership_controls" "buckets" {
   for_each = local.buckets
 
-  bucket = aws_s3_bucket.this[each.key].id
+  bucket = aws_s3_bucket.buckets[each.key].id
 
   rule {
     object_ownership = "BucketOwnerEnforced"
   }
 }
 
-resource "aws_s3_bucket_lifecycle_configuration" "this" {
+resource "aws_s3_bucket_lifecycle_configuration" "buckets" {
   for_each = local.buckets
 
-  bucket = aws_s3_bucket.this[each.key].id
+  bucket = aws_s3_bucket.buckets[each.key].id
 
   rule {
     id     = "expire-noncurrent-versions"
@@ -209,13 +209,13 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
     }
   }
 
-  depends_on = [aws_s3_bucket_versioning.this]
+  depends_on = [aws_s3_bucket_versioning.buckets]
 }
 
-resource "aws_s3_bucket_policy" "this" {
+resource "aws_s3_bucket_policy" "buckets" {
   for_each = local.buckets
 
-  bucket = aws_s3_bucket.this[each.key].id
+  bucket = aws_s3_bucket.buckets[each.key].id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -226,7 +226,7 @@ resource "aws_s3_bucket_policy" "this" {
           Effect    = "Deny"
           Principal = "*"
           Action    = "s3:*"
-          Resource  = [aws_s3_bucket.this[each.key].arn, "${aws_s3_bucket.this[each.key].arn}/*"]
+          Resource  = [aws_s3_bucket.buckets[each.key].arn, "${aws_s3_bucket.buckets[each.key].arn}/*"]
           Condition = { Bool = { "aws:SecureTransport" = "false" } }
         },
         {
@@ -234,7 +234,7 @@ resource "aws_s3_bucket_policy" "this" {
           Effect    = "Deny"
           Principal = "*"
           Action    = "s3:*"
-          Resource  = [aws_s3_bucket.this[each.key].arn, "${aws_s3_bucket.this[each.key].arn}/*"]
+          Resource  = [aws_s3_bucket.buckets[each.key].arn, "${aws_s3_bucket.buckets[each.key].arn}/*"]
           Condition = { StringNotEquals = { "aws:PrincipalAccount" = local.account_id } }
         },
       ],
@@ -244,12 +244,12 @@ resource "aws_s3_bucket_policy" "this" {
           Effect    = "Deny"
           Principal = "*"
           Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
-          Resource  = "${aws_s3_bucket.this[each.key].arn}/*"
+          Resource  = "${aws_s3_bucket.buckets[each.key].arn}/*"
           Condition = { ArnNotLike = { "aws:PrincipalArn" = local.admin_role_arn_pattern } }
         },
       ] : [],
     )
   })
 
-  depends_on = [aws_s3_bucket_public_access_block.this]
+  depends_on = [aws_s3_bucket_public_access_block.buckets]
 }
