@@ -28,12 +28,13 @@ variable "projects" {
 }
 
 variable "admin_role_name_pattern" {
-  description = "Role name pattern, after role/, of the administrator permission set's roles in this account. Only those roles may use the org-state key and write the org-state bucket, besides the project roles' key use. IAM Identity Center puts the instance's Region in the path unless the instance is in us-east-1, where the path has no Region segment and this pattern must drop the \"*/\"."
+  description = "Role name pattern, after role/, of the administrator permission set's roles in this account. Only those roles may use the org-state key and write the org-state bucket, besides the project roles' key use. The path's Region segment, * or a Region name, is required: IAM Identity Center adds it in every Region but us-east-1, and docs/state-backend.md enables it in eu-central-1."
   type        = string
   default     = "aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_iac-admin_*"
 
+  # One literal permission set name: a wildcard there would match other permission sets' roles.
   validation {
-    condition     = startswith(var.admin_role_name_pattern, "aws-reserved/sso.amazonaws.com/") && endswith(var.admin_role_name_pattern, "_*")
-    error_message = "admin_role_name_pattern must name IAM Identity Center roles: aws-reserved/sso.amazonaws.com/.../AWSReservedSSO_<permission set>_*."
+    condition     = can(regex("^aws-reserved/sso\\.amazonaws\\.com/(\\*|[a-z]{2}(-[a-z]+)+-[0-9])/AWSReservedSSO_[A-Za-z0-9_+=,.@-]{1,32}_\\*$", var.admin_role_name_pattern))
+    error_message = "admin_role_name_pattern must be aws-reserved/sso.amazonaws.com/<* or Region>/AWSReservedSSO_<permission set>_*, with a literal permission set name."
   }
 }

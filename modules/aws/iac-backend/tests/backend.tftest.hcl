@@ -285,3 +285,23 @@ run "rejects_admin_pattern_outside_identity_center" {
 
   expect_failures = [var.admin_role_name_pattern]
 }
+
+run "rejects_wildcard_admin_permission_set" {
+  command = plan
+
+  variables {
+    admin_role_name_pattern = "aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_*_*"
+  }
+
+  expect_failures = [var.admin_role_name_pattern]
+}
+
+run "rejects_admin_pattern_without_region_segment" {
+  command = plan
+
+  variables {
+    admin_role_name_pattern = "aws-reserved/sso.amazonaws.com/AWSReservedSSO_iac-admin_*"
+  }
+
+  expect_failures = [var.admin_role_name_pattern]
+}
