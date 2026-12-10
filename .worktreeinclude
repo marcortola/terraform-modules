@@ -17,7 +17,7 @@
 # Claude Code local (machine-specific) settings
 .claude/settings.local.json
 
-# Terraform local variables & secrets (gitignored; state/lock excluded)
+# OpenTofu local variables & secrets (gitignored; state/lock excluded)
 *.tfvars
 *.tfvars.json
 *.pem

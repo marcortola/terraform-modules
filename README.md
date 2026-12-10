@@ -1,16 +1,15 @@
-# Terraform Modules
+# OpenTofu Modules
 
-Reusable Terraform modules for provisioning infrastructure on **Hetzner Cloud** with **Cloudflare** integration,
-and OpenTofu modules for an **AWS** state backend ([docs/state-backend.md](docs/state-backend.md)).
+Reusable OpenTofu modules for provisioning infrastructure on **Hetzner Cloud** with **Cloudflare** integration,
+and for an **AWS** state backend ([docs/state-backend.md](docs/state-backend.md)).
 
 ## Prerequisites
 
-- Terraform 1.3 or later; the supported optional Nix devShell pins it (`direnv allow` or
-  `nix develop`), but a compatible native installation also works. The Terraform module tests
-  (`terraform test` in a module with `tests/*.tftest.hcl` files) need Terraform 1.7 or later. The
+- v1.14.0 and earlier: Terraform 1.3 or later; v1.15.0 and later: OpenTofu 1.10.0 or later.
+  The supported optional Nix devShell pins OpenTofu (`direnv allow` or `nix develop`), but a
+  compatible native installation also works. The module tests (`tofu test` in a module with
+  `tests/*.tftest.hcl` files) mock their providers, so they need no credentials. The
   `cloudflare/auth` Worker tests need Node 22 or later (`node --test 'modules/cloudflare/auth/**/*.test.js'`).
-- OpenTofu 1.10.0 or later for the `aws/*` modules, which the devShell also provides; their
-  tests run with `tofu test`. They need no AWS credentials to test, since they mock the provider.
 - Hetzner Cloud API token
 - Cloudflare API token (for DNS/auth modules)
 - S3 credentials (for object storage module)
@@ -69,7 +68,7 @@ resource "hcloud_ssh_key" "default" {
 
 # Network
 module "network" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/network?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/network?ref=v1.0.0"
 
   name     = "production"
   ip_range = "10.0.0.0/8"
@@ -78,7 +77,7 @@ module "network" {
 
 # Database Server (stateful)
 module "database" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateful?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/server-stateful?ref=v1.0.0"
 
   name             = "postgres"
   type             = "cx32"
@@ -94,7 +93,7 @@ module "database" {
 
 # Web Servers (stateless)
 module "web" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateless?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/server-stateless?ref=v1.0.0"
 
   name             = "web"
   type             = "cx22"
@@ -106,7 +105,7 @@ module "web" {
 
 # DNS Records
 module "dns" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/cloudflare/dns?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/dns?ref=v1.0.0"
 
   token = var.cloudflare_token
   zone  = "example.com"
@@ -135,7 +134,7 @@ module "dns" {
 
 # Auth Protection for Staging
 module "auth" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/cloudflare/auth?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/auth?ref=v1.0.0"
 
   token                = var.cloudflare_token
   zone                 = "example.com"
@@ -150,7 +149,7 @@ module "auth" {
 
 # Object Storage
 module "storage" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/object-storage?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/object-storage?ref=v1.0.0"
 
   s3_access_key = var.s3_access_key
   s3_secret_key = var.s3_secret_key
@@ -177,7 +176,7 @@ Creates a VPC with a /24 subnet.
 
 ```hcl
 module "network" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/network?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/network?ref=v1.0.0"
 
   name     = "production"
   ip_range = "10.0.0.0/8"
@@ -205,7 +204,7 @@ attach it to their servers.
 
 ```hcl
 module "firewall" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/firewall?ref=v1.9.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/firewall?ref=v1.9.0"
 
   name = "web"
 
@@ -237,7 +236,7 @@ Rule fields:
   connect; it must not be empty, and a single address needs a prefix such as `/32`.
   Each entry must be a network address in canonical form: no host bits set
   (`10.0.0.0/24`, not `10.0.0.5/24`) and IPv6 in lower case with zeros compressed
-  (`2001:db8::/32`, not `2001:DB8:0::/32`), the form Terraform's `cidrhost` prints.
+  (`2001:db8::/32`, not `2001:DB8:0::/32`), the form OpenTofu's `cidrhost` prints.
   Hetzner Cloud firewalls filter only public interfaces, so list public addresses.
   Requires v1.9.0 or later; older versions silently ignore `source_ips` and open the
   port to all addresses.
@@ -260,7 +259,7 @@ Database/stateful servers with delete protection and automatic backups enabled.
 
 ```hcl
 module "database" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateful?ref=v1.14.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/server-stateful?ref=v1.14.0"
 
   name       = "postgres"
   type       = "cx32"
@@ -331,7 +330,7 @@ Web/application servers designed for ephemeral workloads.
 
 ```hcl
 module "web" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateless?ref=v1.14.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/server-stateless?ref=v1.14.0"
 
   name       = "web"
   type       = "cx22"
@@ -371,7 +370,7 @@ A server that serves no web traffic, such as a background worker, can drop ports
 
 ```hcl
 module "worker" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/server-stateless?ref=v1.12.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/server-stateless?ref=v1.12.0"
 
   name       = "worker"
   type       = "cx22"
@@ -437,7 +436,7 @@ The module configures the `aminueza/minio` provider (3.44 or later) with
 
 ```hcl
 module "storage" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/object-storage?ref=v1.10.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/object-storage?ref=v1.10.0"
 
   s3_access_key = var.s3_access_key
   s3_secret_key = var.s3_secret_key
@@ -515,7 +514,7 @@ DNS record management.
 
 ```hcl
 module "dns" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/cloudflare/dns?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/dns?ref=v1.0.0"
 
   token = var.cloudflare_token
   zone  = "example.com"
@@ -567,7 +566,7 @@ HTTP Basic Auth and/or noindex headers via Cloudflare Workers, which also redire
 
 ```hcl
 module "auth" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/cloudflare/auth?ref=v1.0.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/auth?ref=v1.0.0"
 
   token                = var.cloudflare_token
   zone                 = "example.com"
@@ -626,7 +625,7 @@ Per-host URL redirects implemented as a Cloudflare **Single Redirects** ruleset 
 
 ```hcl
 module "redirect" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/cloudflare/redirect?ref=v1.6.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/redirect?ref=v1.6.0"
 
   token = var.cloudflare_token
   zone  = "old-domain.com"
@@ -678,7 +677,7 @@ Rule fields:
 - Do not set `placeholder_dns = true` for `source_host = "@"` (apex) when the zone already has an apex record — the placeholder will collide with it.
 - The rule fires before origin: no backend is contacted.
 - Use `preserve_path = false` together with a fully-qualified `target_url` (e.g. `https://new-domain.com/welcome`) when you want every request on the source host to land on a fixed path.
-- **Required Cloudflare API token permission:** `Zone → Single Redirect → Edit` on the source zone, with Zone Resources scoped to include that zone. Without it, `terraform apply` fails with `request is not authorized`. (`Zone → Config Rules`, `Zone → Transform Rules`, and `Zone → WAF` permissions do NOT cover the `http_request_dynamic_redirect` phase used by this module.)
+- **Required Cloudflare API token permission:** `Zone → Single Redirect → Edit` on the source zone, with Zone Resources scoped to include that zone. Without it, `tofu apply` fails with `request is not authorized`. (`Zone → Config Rules`, `Zone → Transform Rules`, and `Zone → WAF` permissions do NOT cover the `http_request_dynamic_redirect` phase used by this module.)
 
 ---
 
@@ -697,7 +696,7 @@ three `aws/*` modules fit together and how a root uses the backend.
 
 ```hcl
 module "iac_backend" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/iac-backend?ref=v1.15.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/iac-backend?ref=v1.15.0"
 
   projects = {
     example = {
@@ -744,7 +743,7 @@ first run ([docs/state-backend.md](docs/state-backend.md#github-subjects)).
 
 ```hcl
 module "github_oidc" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/github-oidc?ref=v1.15.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/github-oidc?ref=v1.15.0"
 
   infrastructure_repositories = {
     example-infrastructure = {
@@ -796,7 +795,7 @@ organisation whose feature set is not `ALL`. It assigns the permission set to no
 
 ```hcl
 module "org_guardrails" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/org-guardrails?ref=v1.15.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/org-guardrails?ref=v1.15.0"
 
   providers = {
     aws = aws.management
@@ -907,5 +906,5 @@ is byte-identical to v1.10.0's.
 Always pin to a specific version:
 
 ```hcl
-source = "git::https://github.com/marcortola/terraform-modules.git//modules/hetzner/network?ref=v1.0.0"
+source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/network?ref=v1.0.0"
 ```
