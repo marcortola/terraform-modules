@@ -18,6 +18,10 @@ jobs:
   validate:
     name: Validate Terraform
     runs-on: ubuntu-latest
+    # aws/* modules are OpenTofu modules (S3 native locking needs OpenTofu 1.10.0 or later);
+    # every other module stays on Terraform.
+    env:
+      TF_CLI: ${{ startsWith(matrix.module, 'aws/') && 'tofu' || 'terraform' }}
     strategy:
       # One module's provider download flaking should not cancel the other legs and hide
       # whether they would have passed - especially now that validate-complete aggregates
@@ -32,6 +36,9 @@ jobs:
           - hetzner/object-storage
           - cloudflare/dns
           - cloudflare/auth
+          - aws/iac-backend
+          - aws/github-oidc
+          - aws/org-guardrails
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -65,26 +72,32 @@ jobs:
           fi
 
       - name: Setup Terraform
-        if: steps.changes.outputs.run == 'true'
+        if: steps.changes.outputs.run == 'true' && !startsWith(matrix.module, 'aws/')
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.15.9"
 
+      - name: Setup OpenTofu
+        if: steps.changes.outputs.run == 'true' && startsWith(matrix.module, 'aws/')
+        uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: "1.13.11"
+
       - name: Terraform Init
         if: steps.changes.outputs.run == 'true'
-        run: terraform init -backend=false
+        run: $TF_CLI init -backend=false
         working-directory: modules/${{ matrix.module }}
 
       - name: Terraform Validate
         if: steps.changes.outputs.run == 'true'
-        run: terraform validate
+        run: $TF_CLI validate
         working-directory: modules/${{ matrix.module }}
 
       # Only modules with tests/*.tftest.hcl files have Terraform tests; they mock their
       # providers, so they need no credentials.
       - name: Terraform Test
         if: steps.changes.outputs.run == 'true' && hashFiles(format('modules/{0}/tests/*.tftest.hcl', matrix.module)) != ''
-        run: terraform test
+        run: $TF_CLI test
         working-directory: modules/${{ matrix.module }}
 
       # The cloudflare/auth Worker scripts are JavaScript; node:test runs their behaviour
