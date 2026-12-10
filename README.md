@@ -782,3 +782,22 @@ Always pin to a specific version:
 ```hcl
 source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/network?ref=v1.0.0"
 ```
+
+---
+
+## tofu-local
+
+Plans and applies a root against its R2 state with credentials from 1Password, read through the
+infrastructure repository's committed `.tofu-local.env` (`op://` references only):
+
+```sh
+nix run github:marcortola/tofu-modules/<tag>#tofu-local -- plan <root dir>
+nix run github:marcortola/tofu-modules/<tag>#tofu-local -- apply <root dir>
+```
+
+`plan` runs with `-lock=false` and the read-only credentials, and exits 3 with `apply in progress`
+while an apply holds the root's lock. `apply` runs only on a clean checkout at the fetched default
+branch, and applies the saved plan it shows after "yes". `push-errored` and `unlock` recover an
+apply that could not save its state or left a lock. `tofu` and `op` come from the caller's `PATH`.
+The backend and encryption blocks, the env file format, the credentials and the recovery steps are
+in [docs/state-backend.md](docs/state-backend.md).

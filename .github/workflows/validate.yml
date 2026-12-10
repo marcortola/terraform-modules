@@ -100,17 +100,63 @@ jobs:
         if: steps.changes.outputs.run == 'true' && matrix.module == 'cloudflare/auth'
         run: node --test 'modules/cloudflare/auth/**/*.test.js'
 
-  # Aggregates the matrix above into one check with a stable name. The individual legs are
-  # named "Validate (cloudflare/dns)" and so on, so they expand and rename as modules are
-  # added or renamed and cannot be listed as required status checks on the branch. This job
-  # can.
+  # The root docs/state-backend.md documents: its backend, encryption and deploy variables
+  # blocks are checked without a backend or credentials, the tests with a dummy passphrase.
+  # Formatting is checked across the repository from here, once.
+  example-root:
+    name: Example root
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup OpenTofu
+        uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: "1.13.11"
+
+      - name: Format
+        run: tofu fmt -check -recursive
+
+      - name: Init
+        run: tofu init -backend=false
+        working-directory: examples/r2-root
+
+      - name: Validate
+        run: tofu validate
+        working-directory: examples/r2-root
+
+      - name: Test
+        run: tofu test
+        working-directory: examples/r2-root
+
+  # tofu-local's refusals and its plan, apply and recovery paths, against stubbed op, tofu and
+  # curl and real git; jq, git and shellcheck come with the runner image.
+  tofu-local:
+    name: tofu-local
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Shellcheck
+        run: shellcheck scripts/tofu-local scripts/tests/tofu-local.sh scripts/tests/stubs/*
+
+      - name: Test
+        run: bash scripts/tests/tofu-local.sh
+
+  # Aggregates the jobs above into one check with a stable name. The matrix legs are named
+  # "Validate (cloudflare/dns)" and so on, so they expand and rename as modules are added or
+  # renamed and cannot be listed as required status checks on the branch. This job can.
   validate-complete:
-    needs: validate
+    needs: [validate, example-root, tofu-local]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Fail unless every module validated
-        if: needs.validate.result != 'success'
+      - name: Fail unless every job passed
+        if: needs.validate.result != 'success' || needs.example-root.result != 'success' || needs.tofu-local.result != 'success'
         run: |
-          echo "validate concluded: ${{ needs.validate.result }}"
+          echo "validate: ${{ needs.validate.result }}"
+          echo "example-root: ${{ needs.example-root.result }}"
+          echo "tofu-local: ${{ needs.tofu-local.result }}"
           exit 1

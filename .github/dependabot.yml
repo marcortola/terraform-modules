@@ -20,6 +20,7 @@ updates:
       - /modules/hetzner/object-storage
       - /modules/hetzner/server-stateful
       - /modules/hetzner/server-stateless
+      - /examples/r2-root
     schedule:
       interval: semiannually
     commit-message:

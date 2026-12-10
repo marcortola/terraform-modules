@@ -1,194 +1,119 @@
-# AWS state backend
+# R2 state backend
 
-OpenTofu state for every root lives in S3 in a dedicated `iac` member account of each AWS
-organisation, encrypted twice (SSE-KMS at rest and OpenTofu state encryption), locked with an
-S3 lockfile, and reached from GitHub Actions through OIDC roles, with no long-lived AWS key.
-Three modules build it:
+Every root keeps its OpenTofu state in Cloudflare R2: one bucket per project, `<project>-tfstate`,
+in the EU jurisdiction of the Cloudflare account that already serves the project. OpenTofu reaches
+it through the `s3` backend, locks it with a lock object next to the state (`use_lockfile`) and
+encrypts state and plan files with a passphrase. Plans and applies run on a workstation through
+[`tofu-local`](#tofu-local), which takes every credential from 1Password; CI only formats,
+validates and tests, with no credential. A root writes the values a deploy reads as GitHub
+Actions variables ([Deploy variables](#deploy-variables)).
 
-| Module               | Applied in         | Creates                                                                                   |
-|----------------------|--------------------|-------------------------------------------------------------------------------------------|
-| `aws/iac-backend`    | `iac` account      | per project a state bucket and KMS key; one inventory and one org-state bucket            |
-| `aws/github-oidc`    | `iac` account      | the GitHub OIDC provider; plan, apply and inventory reader roles                          |
-| `aws/org-guardrails` | management account | the organization trail and its log bucket, two SCPs, the `iac-read` permission set        |
-
-Each organisation has one org root, in a private repository, that instantiates the three
-modules with an `aws` provider for the `iac` account and an aliased one for the management
-account. Project roots then use the backend below. Names in this document use placeholders:
-`<iac-account-id>`, `<project>`, `<root>`, `<owner>/<repo>`.
+[`examples/r2-root`](../examples/r2-root) holds the blocks below and is checked by CI the way an
+infrastructure repository's CI checks its roots (`tofu fmt -check -recursive`, then
+`tofu init -backend=false`, `tofu validate` and `tofu test`). Names use placeholders:
+`<project>`, `<root>`, `<account id>` (the Cloudflare account ID), `<owner>/<repo>`.
 
 Docs checked on 2026-12-10 are listed under [Sources](#sources).
 
-## Requirements
+## Credentials
 
-- OpenTofu 1.10.0 or later: native S3 locking (`use_lockfile`) arrived in v1.10.0. The
-  modules declare `required_version = ">= 1.10.0"`; this repository's CI and the workflows
-  below pin OpenTofu 1.13.11 (`tofu_version`).
-- Every resource lives in `eu-central-1`; the examples use it.
-- IAM Identity Center in the management account, in `eu-central-1`, with an `iac-admin`
-  permission set (`AdministratorAccess`) that every org-root apply runs under (below).
+| Credential                                  | Scope                                                       | Used by                        |
+|---------------------------------------------|-------------------------------------------------------------|--------------------------------|
+| R2 "Object Read & Write" token              | the project's state bucket                                  | `tofu-local apply` (Marc)      |
+| R2 "Object Read only" token                 | the project's state bucket                                  | `tofu-local plan`, drift check |
+| State passphrase                            | the project's roots                                         | both                           |
+| Provider write tokens (Hetzner, Cloudflare) | the project                                                 | `tofu-local apply`             |
+| Provider read tokens (Hetzner, Cloudflare)  | the project                                                 | `tofu-local plan`, drift check |
+| GitHub fine-grained write token             | per owner: Environments and Variables write                 | `tofu-local apply`             |
+| GitHub fine-grained read token              | per owner: Metadata, Contents, Environments, Variables read | `tofu-local plan`, drift check |
 
-## Names
+Marc creates every value straight into 1Password; the agent receives only `op://` references,
+through the repository's [`.tofu-local.env`](#tofu-localenv), and never reads a value.
 
-| Object                       | Name                                                     | Encryption                    |
-|------------------------------|----------------------------------------------------------|-------------------------------|
-| Project state bucket         | `<project>-tfstate-<iac-account-id>`                     | SSE-KMS, `alias/<project>-tfstate`, no S3 Bucket Key |
-| Inventory bucket             | `inventory-<iac-account-id>`, objects `<project>/<root>.json` | SSE-S3                   |
-| Org-state bucket             | `org-state-<iac-account-id>`                             | SSE-KMS, `alias/org-state`    |
-| Provider tokens              | SSM `/iac/<project>/<provider>-read` and `-rw`           | SecureString, `alias/<project>-tfstate` |
-| Roles                        | `<repo key>-tofu-plan`, `<repo key>-tofu-apply`, `<repo key>-inventory-reader` | -   |
-| Trail log bucket             | `organization-trail-<management-account-id>`             | SSE-S3                        |
+**One read token per project, not per account.** R2 lets an "Object Read only" or "Object Read &
+Write" token be scoped to a set of buckets when it is created. Cloudflare documents no way to
+change that set on an existing token, and the Secret Access Key is shown once, at creation. A
+token per Cloudflare account covering every state bucket would therefore need replacing, with its
+1Password item and every copy of it, each time a project is added. Each project gets its own read
+token and passphrase instead. If the dashboard turns out to edit an existing token's buckets while
+its Access Key ID and secret stay valid (confirmed by a `tofu-local plan` on a root in every
+bucket it covers), the read tokens can be folded into one per account.
 
-Without an S3 Bucket Key every decrypt of a state object is its own KMS call, so CloudTrail
-records each read with its principal.
+**GitHub tokens.** A fine-grained personal access token has one resource owner, so each owner
+(user or organisation) whose repositories receive deploy variables gets its own read and write
+token, limited to the repositories involved. Environment variables fall under the "Environments"
+repository permission and repository variables under "Variables"; "Metadata" read is always
+granted.
 
-## Administrator setup, once per organisation
+## New project (Marc, in the dashboards)
 
-The administrator does these in the console before the org root's first apply; the trail
-and SCPs fail to create without them.
-
-1. In the management account, enable IAM Identity Center in `eu-central-1` and require MFA
-   at every sign-in. `aws/org-guardrails` creates `iac-read` in the instance of its
-   provider's region and refuses a region without one.
-2. Create the permission set `iac-admin` with `AdministratorAccess` and assign it to the
-   administrator in the management and `iac` accounts. Its roles are
-   `aws-reserved/sso.amazonaws.com/eu-central-1/AWSReservedSSO_iac-admin_<suffix>`; the
-   default `admin_role_name_pattern` of `aws/iac-backend` matches them.
-3. Create the member accounts, `iac` among them.
-4. In AWS Organizations, enable trusted access for CloudTrail and enable the service control
-   policy type on the root. The organisation's feature set must be `ALL`; `aws/org-guardrails`
-   refuses any other.
-5. Check that no organization trail exists already (an `iac-admin` session in the
-   management account):
-
-   ```sh
-   aws cloudtrail describe-trails --query 'trailList[?IsOrganizationTrail].Name'
-   ```
-
-6. After the first apply, assign the `iac-read` permission set, which the module creates
-   and assigns to no one, per account to whoever needs read access.
-
-## Wiring the org root
-
-The roles' trusts depend only on the repository inputs, and their permissions on the
-backend's outputs; the key policies take the role ARNs. The graph has no cycle:
-
-```hcl
-provider "aws" {
-  region  = "eu-central-1"
-  profile = "<org>-iac-admin" # iac account
-}
-
-provider "aws" {
-  alias   = "management"
-  region  = "eu-central-1"
-  profile = "<org>-management-admin"
-}
-
-module "github_oidc" {
-  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/github-oidc?ref=v1.15.0"
-
-  infrastructure_repositories = {
-    "<repo key>" = {
-      project        = "<project>"
-      subject_prefix = "repo:<owner>@<owner-id>/<repo>@<repo-id>"
-      apply_subject  = "<read from a real token, see GitHub subjects>"
-    }
-  }
-
-  projects             = module.iac_backend.projects
-  inventory_bucket_arn = module.iac_backend.inventory_bucket_arn
-  org_state_bucket_arn = module.iac_backend.org_state_bucket_arn
-
-  # Roles in workload accounts, each trusting the plan or apply role ARN above.
-  workload_role_arns = {
-    "<repo key>" = {
-      plan  = ["arn:aws:iam::<workload-account-id>:role/<read role>"]
-      apply = ["arn:aws:iam::<workload-account-id>:role/<apply role>"]
-    }
-  }
-
-  app_repositories = {
-    "<app key>" = {
-      subject_prefix       = "repo:<owner>@<owner-id>/<app repo>@<repo-id>"
-      environments         = ["production"]
-      inventory_object_key = "<project>/<root>.json"
-    }
-  }
-}
-
-module "iac_backend" {
-  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/iac-backend?ref=v1.15.0"
-
-  projects = {
-    "<project>" = {
-      key_user_role_arns = [
-        module.github_oidc.plan_role_arns["<repo key>"],
-        module.github_oidc.apply_role_arns["<repo key>"],
-      ]
-    }
-  }
-}
-
-module "org_guardrails" {
-  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/org-guardrails?ref=v1.15.0"
-
-  providers = {
-    aws = aws.management
-  }
-
-  iac_account_id  = "<iac-account-id>"
-  iac_bucket_arns = module.iac_backend.guarded_bucket_arns
-}
-```
-
-`guarded_bucket_arns` is available only once every bucket's versioning is on, so the SCP,
-which denies `s3:PutBucketVersioning`, is attached after it. A new project's apply of the
-org root adds its bucket ARN to the SCP.
-
-The org root's own state lives in `org-state-<iac-account-id>` under `alias/org-state`, which
-only `iac-admin` may write and use; every apply role is explicitly denied that bucket,
-because that state describes every role and trust. Its first apply runs with local state,
-then `tofu init -migrate-state` moves the state there.
+1. **Bucket.** Cloudflare dashboard of the project's account > R2 object storage > Create
+   bucket: name `<project>-tfstate`, Location > Specify jurisdiction > European Union. The
+   jurisdiction cannot be changed after creation.
+2. **Read & write token.** R2 object storage > Account Details > API Tokens > Manage > Create
+   Account API token: permission "Object Read & Write", applied to the `<project>-tfstate`
+   bucket only. Save the Access Key ID and Secret Access Key to a new 1Password item at once;
+   the secret is not shown again.
+3. **Read-only token.** The same, with permission "Object Read only", in its own item.
+4. **Passphrase.** A generated 1Password password of 32 characters or more (pbkdf2 requires at
+   least 16), in its own item. Losing it loses the state: there is no other copy of the key.
+5. **Provider tokens.** Hetzner and Cloudflare read and write tokens for the project, and the
+   owner's GitHub read and write tokens if they do not exist yet, each in its own item.
+6. Give the agent the `op://` references (vault, item, field), never the values. The agent
+   writes them into the repository's `.tofu-local.env`.
 
 ## Backend block
-
-Every project root uses:
 
 ```hcl
 terraform {
   backend "s3" {
-    bucket       = "<project>-tfstate-<iac-account-id>"
-    key          = "<root>/terraform.tfstate"
-    region       = "eu-central-1"
-    encrypt      = true
-    kms_key_id   = "arn:aws:kms:eu-central-1:<iac-account-id>:key/<key-id>"
-    use_lockfile = true
+    bucket = "<project>-tfstate"
+    key    = "<root>/terraform.tfstate"
+    region = "auto"
+    endpoints = {
+      s3 = "https://<account id>.eu.r2.cloudflarestorage.com"
+    }
+    use_lockfile                = true
+    use_path_style              = true
+    skip_credentials_validation = true
+    skip_region_validation      = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+    skip_s3_checksum            = true
   }
 }
 ```
 
-`kms_key_id` is the key ARN from `aws/iac-backend`'s `projects` output (`state_key_arn`).
-`use_lockfile` writes `<key>.tflock` beside the state with an S3 conditional write and deletes
-it on unlock, so no DynamoDB table is needed. The apply role may delete only `*.tflock`
-objects, never a state object. Plans run with `-lock=false`: the plan role cannot write, so it
-cannot take a lock.
+- `endpoints.s3`: a bucket created in a jurisdiction is reachable only through that
+  jurisdiction's endpoint; for the EU it is `https://<account id>.eu.r2.cloudflarestorage.com`.
+- `region = "auto"`: R2's region for the S3 API (`us-east-1` and an empty value alias to it).
+- `use_lockfile`: OpenTofu writes `<key>.tflock` next to the state with a conditional
+  `PutObject` (`If-None-Match: *`), which R2 evaluates atomically, so two applies cannot hold the
+  lock at once. It is also the object `tofu-local plan` looks for to report an apply in progress.
+- `use_path_style`: keeps the bucket in the URL path, the form `tofu-local` uses for its lock
+  check.
+- `skip_credentials_validation`, `skip_region_validation`, `skip_requesting_account_id`: skip
+  the AWS STS and region checks R2 does not answer; Cloudflare's own example sets the three.
+- `skip_metadata_api_check`: credentials come from the environment only, never from an EC2
+  metadata endpoint.
+- `skip_s3_checksum`: OpenTofu's docs give it for S3 APIs that do not validate AWS checksums.
+
+The backend reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from the environment, which
+`tofu-local` fills from the block it runs with. R2 has no object versioning
+(`PutBucketVersioning` is not implemented), so the bucket keeps no state history: a state lost
+to a bad apply is rebuilt with `import` blocks.
 
 ## State encryption
-
-OpenTofu also encrypts the state and plan files itself, so a plan file uploaded as an
-artifact, or any copy outside S3, is ciphertext too:
 
 ```hcl
 terraform {
   encryption {
-    key_provider "aws_kms" "state" {
-      kms_key_id = "alias/<project>-tfstate"
-      region     = "eu-central-1"
-      key_spec   = "AES_256"
+    key_provider "pbkdf2" "state" {
+      passphrase = var.state_passphrase
     }
 
     method "aes_gcm" "state" {
-      keys = key_provider.aws_kms.state
+      keys = key_provider.pbkdf2.state
     }
 
     state {
@@ -202,18 +127,46 @@ terraform {
     }
   }
 }
+
+variable "state_passphrase" {
+  description = "State and plan encryption passphrase, from TF_VAR_state_passphrase (16 characters or more)"
+  type        = string
+  sensitive   = true
+}
 ```
 
-The `aws_kms` key provider calls `kms:GenerateDataKey` on every run, plans included, so the
-plan role holds it alongside `kms:Decrypt`.
+`TF_VAR_state_passphrase` feeds the passphrase. OpenTofu allows variables in the encryption block
+when their value is known at `tofu init`; `tofu init` with the backend fails without it ("Unable
+to compute static value"), while `tofu init -backend=false` and `tofu validate` need no value, so
+CI runs without one. Checked with OpenTofu 1.11.8 against a local S3 server: the state it wrote
+held only `encrypted_data`. No `TF_ENCRYPTION` override is needed.
 
-### Moving a plaintext state
+`enforced = true` refuses to write an unencrypted state or plan, so a missing or removed method
+fails loudly instead of leaking.
 
-OpenTofu refuses to read an unencrypted state once encryption is configured, unless an
-`unencrypted` method is given as a fallback. A fallback is only read: every save uses the
-primary method.
+### Tests
 
-1. Configure encryption with the fallback, and without `enforced`:
+`tofu test` keeps state in memory and ignores the backend, but evaluates the encryption block, so
+it needs the variable; without it every run fails. Each test file sets a dummy of 16 characters
+or more:
+
+```hcl
+variables {
+  state_passphrase = "dummy-passphrase-for-tofu-test"
+}
+```
+
+A test that mocks a provider cannot plan `import` blocks against it: OpenTofu 1.13.11 crashes
+with "Importing is not supported in testing context", so the import list is a variable the tests
+set to `[]` ([Deploy variables](#deploy-variables)).
+
+### Encrypting a plaintext state
+
+A state that already exists unencrypted (pushed by hand, or moved from another backend) is
+encrypted in two pull requests, each applied before the next:
+
+1. Add the encryption block with an `unencrypted` fallback and **without** `enforced` (OpenTofu
+   refuses "to use unencrypted method since the enforced flag is set"):
 
    ```hcl
    method "unencrypted" "migrate" {}
@@ -224,34 +177,179 @@ primary method.
        method = method.unencrypted.migrate
      }
    }
-
-   plan {
-     method = method.aes_gcm.state
-     fallback {
-       method = method.unencrypted.migrate
-     }
-   }
    ```
 
-   Then save the state once under the new method: `tofu init -migrate-state` when the state
-   moves into this backend, otherwise `tofu apply` (the apply workflow runs it). An apply
-   with no pending changes still writes the state, because OpenTofu saves a state it read
-   through a fallback method even when nothing else changed ("Step 6: Run `tofu apply`" in
-   the state encryption docs; `PersistState` in OpenTofu's `internal/states/remote/state.go`).
+   with the same for `plan`. Run `tofu-local apply`: OpenTofu reads the plaintext state through
+   the fallback and writes it back encrypted. With nothing to change, answer "yes" to "Rewrite
+   the state?": applying a plan without changes still writes the state.
+2. Remove the `unencrypted` method and both `fallback` blocks, set `enforced = true`, and confirm
+   with `tofu-local plan` that the root reads its state.
 
-2. Check the stored object is ciphertext, with an `iac-admin` session. Only `true` or
-   `false` is printed:
+## tofu-local
 
-   ```sh
-   aws s3 cp s3://<project>-tfstate-<iac-account-id>/<root>/terraform.tfstate - |
-     jq 'has("encrypted_data") and (has("resources") | not)'
-   ```
+```sh
+nix run github:marcortola/tofu-modules/<tag>#tofu-local -- plan <root dir>
+nix run github:marcortola/tofu-modules/<tag>#tofu-local -- apply <root dir>
+nix run github:marcortola/tofu-modules/<tag>#tofu-local -- push-errored <root dir>
+nix run github:marcortola/tofu-modules/<tag>#tofu-local -- unlock <root dir> <lock id>
+```
 
-   `false` means the state was not saved under the new method: run `tofu apply` with the
-   fallback still configured and check again before going on.
+`tofu` and `op` come from the caller's `PATH` (the infrastructure repository's devShell pins
+`tofu`); the flake app brings `git`, `jq` and `curl`. Each run reads the repository's
+`.tofu-local.env`, resolves one block through `op run --env-file`, runs `tofu init` in the root
+and then:
 
-3. Remove the `unencrypted` method and both `fallback` blocks, and set `enforced = true` on
-   `state` and `plan`.
+| Mode           | Block     | Does                                                                                                                       |
+|----------------|-----------|----------------------------------------------------------------------------------------------------------------------------|
+| `plan`         | `[plan]`  | `tofu plan -lock=false`; prints `apply in progress` and exits 3 instead when the root's `.tflock` exists                   |
+| `apply`        | `[apply]` | on a clean checkout whose `HEAD` is the fetched default branch: saves a plan, shows it, applies that plan file after "yes" |
+| `push-errored` | `[apply]` | `tofu state push errored.tfstate` after "yes", then deletes the file                                                       |
+| `unlock`       | `[apply]` | `tofu force-unlock` of the given lock ID after "yes"                                                                       |
+
+Exit status: 0 done, 1 refused or failed, 2 usage, 3 apply in progress. An `apply` whose plan has
+no changes asks "Rewrite the state?" instead; anything but "yes" exits 0 with nothing applied.
+
+`apply` refuses uncommitted changes, a `HEAD` behind, ahead of or diverged from `origin`'s
+default branch (fetched first), and a root holding `errored.tfstate`. A root whose lock file names
+the `integrations/github` provider is refused when its block maps no `GITHUB_TOKEN`;
+`GH_CONFIG_DIR` points at an empty temporary directory and any inherited `GITHUB_TOKEN` or
+`GH_TOKEN` is cleared, so the provider never falls back to the `gh` login. Only the default
+workspace is supported. `tofu-local` refuses to run under `set -x`; no value reaches an argument,
+a file or its own output, and `op` masks any value a child prints.
+
+`plan` checks the lock with a signed `HEAD` request on `<key>.tflock`, the credentials passed to
+`curl` on standard input. If the check cannot tell (no lock settings in the backend, a network
+error), it warns and plans anyway: with `-lock=false` a plan never waits on, or blocks, an apply.
+
+### .tofu-local.env
+
+Committed at the top of the infrastructure repository. It holds references, never values:
+
+```ini
+# 1Password account (sign-in address or account ID) holding every reference below.
+account=my.1password.eu
+
+[plan]
+AWS_ACCESS_KEY_ID="op://Infrastructure/<project> R2 read/access key id"
+AWS_SECRET_ACCESS_KEY="op://Infrastructure/<project> R2 read/secret access key"
+TF_VAR_state_passphrase="op://Infrastructure/<project> state passphrase/password"
+HCLOUD_TOKEN="op://Infrastructure/<project> Hetzner read/credential"
+CLOUDFLARE_API_TOKEN="op://Infrastructure/<project> Cloudflare read/credential"
+GITHUB_TOKEN="op://Infrastructure/<owner> GitHub read/token"
+
+[apply]
+AWS_ACCESS_KEY_ID="op://Infrastructure/<project> R2 read-write/access key id"
+AWS_SECRET_ACCESS_KEY="op://Infrastructure/<project> R2 read-write/secret access key"
+TF_VAR_state_passphrase="op://Infrastructure/<project> state passphrase/password"
+HCLOUD_TOKEN="op://Infrastructure/<project> Hetzner write/credential"
+CLOUDFLARE_API_TOKEN="op://Infrastructure/<project> Cloudflare write/credential"
+GITHUB_TOKEN="op://Infrastructure/<owner> GitHub write/token"
+```
+
+Blank lines and `#` comments are ignored. `account=` comes first; every other line is
+`NAME=op://...`, quoted when the reference holds spaces, and may not contain `$`, a backslash or a
+backtick, so `op` never interpolates. Anything else is refused with its line number, never its
+content. One file serves every root of the repository; a root that needs other credentials lives
+in another repository.
+
+## Deploy variables
+
+A root writes each value a deploy reads (addresses, zone IDs, `KNOWN_HOSTS`) as a GitHub Actions
+variable of the deploying repository, which ci-deploy exports with `vars: ${{ toJSON(vars) }}`.
+Each repository, environment and name belongs to exactly one root; two roots writing the same
+variable undo each other's applies.
+
+```hcl
+terraform {
+  required_providers {
+    github = {
+      source  = "integrations/github"
+      version = "~> 6.13"
+    }
+  }
+}
+
+provider "github" {
+  owner = "<owner>"
+}
+
+locals {
+  # `ssh-keyscan -p 937 -t ed25519 <address>` from a trusted network after first boot,
+  # checked against the server's console.
+  host_public_keys = {
+    "192.0.2.10" = "ssh-ed25519 AAAA..."
+  }
+
+  deploy_variables = {
+    WEB_SERVER_IPS = join(",", module.web.server_ips)
+    KNOWN_HOSTS = join("\n", [
+      for ip in module.web.server_ips : "[${ip}]:937 ${lookup(local.host_public_keys, ip, "")}"
+    ])
+  }
+}
+
+resource "github_actions_environment_variable" "deploy" {
+  for_each = local.deploy_variables
+
+  repository    = "<repo>"
+  environment   = "<environment>"
+  variable_name = each.key
+  value         = each.value
+
+  lifecycle {
+    precondition {
+      condition     = alltrue([for ip in module.web.server_ips : contains(keys(local.host_public_keys), ip)])
+      error_message = "Every address needs its host public key in local.host_public_keys."
+    }
+  }
+}
+```
+
+- **Lists** are joined with `,`, as ci-deploy wrote them before; ci-deploy's host reader accepts
+  commas and whitespace.
+- **`KNOWN_HOSTS`** is built from a committed map of host public keys, one `[address]:port key`
+  line per host, never from a scan at plan time. The `precondition` fails the plan when a server
+  has no key in the map, so a new server cannot ship a `KNOWN_HOSTS` that refuses it.
+- **No environment.** A repository without environments (a private repository on GitHub Free)
+  uses `github_actions_variable` with `repository`, `variable_name` and `value`.
+- **Variables set before the root owned them** are imported, not recreated:
+
+  ```hcl
+  variable "imported_variables" {
+    type    = set(string)
+    default = ["WEB_SERVER_IPS"]
+  }
+
+  import {
+    for_each = var.imported_variables
+    to       = github_actions_environment_variable.deploy[each.key]
+    id       = "<repo>:<environment>:${each.key}"
+  }
+  ```
+
+  The import ID is `<repository>:<environment>:<variable>` for an environment variable (a `:` in
+  the environment name is written `??`) and `<repository>:<variable>` for a
+  `github_actions_variable`. Tests set `imported_variables = []` ([Tests](#tests)); empty the
+  default once the import has been applied.
+
+## When something goes wrong
+
+**An apply could not save its state.** OpenTofu writes what it could not upload to
+`errored.tfstate` in the root, encrypted like the state, and `tofu-local apply` refuses to run
+while that file exists. Push it with `tofu-local push-errored <root>`, which runs
+`tofu state push errored.tfstate` and deletes the file once the push succeeds. `state push`
+refuses a state with another lineage or an older serial; if it does, stop and work out which
+state is right before anything else runs against the root.
+
+**A stale lock.** An apply killed mid-run leaves `<key>.tflock`: `tofu-local plan` keeps printing
+`apply in progress`, and an apply fails to take the lock, printing its ID. Only Marc removes it,
+and only after confirming no apply runs anywhere: `tofu-local unlock <root> <lock id>`. The agent
+never unlocks.
+
+## Weekly drift check
+
+The workstation's weekly infrastructure audit plans listed roots with `-lock=false` and the
+read-only credentials and reports drift. To add a root, see the workstation's infra-audit docs.
 
 ## Moving a root to OpenTofu
 
@@ -260,7 +358,7 @@ From v1.15.0 every module in this repository targets OpenTofu only, and the repo
 URL, so older tags keep resolving, as long as no repository named
 `marcortola/terraform-modules` is created again). A root still on Terraform switches tool in
 the pull request that pins v1.15.0 or later. Besides running `tofu` wherever it ran
-`terraform` (the [workflows](#workflows) below pin OpenTofu 1.13.11), that pull request:
+`terraform` (ci-deploy's `tofu-check` defaults to OpenTofu 1.13.11), that pull request:
 
 1. Points every module `source` at `git::https://github.com/marcortola/tofu-modules.git`,
    with a `ref` of v1.15.0 or later.
@@ -287,220 +385,42 @@ the pull request that pins v1.15.0 or later. Besides running `tofu` wherever it 
 4. Leaves no old name behind: `git grep -n terraform-modules` prints nothing in the root's
    repository, docs, `CLAUDE.md`/`AGENTS.md` and workflow comments included.
 
-## Workflows
-
-Each infrastructure repository has a plan workflow on pull requests and pushes to `main`,
-and an apply workflow, `11-tofu-apply.yml`, dispatched by hand on `main`. The role ARNs come
-from repository variables (`AWS_PLAN_ROLE_ARN`, `AWS_APPLY_ROLE_ARN`), which are not
-secrets. Tokens are read from SSM inside the step that uses them and masked first.
-
-Plan:
-
-```yaml
-name: tofu-plan
-
-on:
-  pull_request:
-  push:
-    branches: [main]
-
-permissions:
-  contents: read
-  id-token: write
-
-jobs:
-  plan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
-        with:
-          tofu_version: "1.13.11"
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
-          aws-region: eu-central-1
-      - run: tofu init -input=false
-      - name: Plan
-        run: |
-          token=$(aws ssm get-parameter --name /iac/<project>/<provider>-read \
-            --with-decryption --query Parameter.Value --output text)
-          echo "::add-mask::$token"
-          TF_VAR_<provider>_token=$token tofu plan -input=false -lock=false
-```
-
-Apply:
-
-```yaml
-name: tofu-apply
-
-on:
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  id-token: write
-
-concurrency:
-  group: tofu-apply
-  cancel-in-progress: false
-
-jobs:
-  apply:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
-        with:
-          tofu_version: "1.13.11"
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
-          aws-region: eu-central-1
-      - run: tofu init -input=false
-      - name: Apply
-        run: |
-          token=$(aws ssm get-parameter --name /iac/<project>/<provider>-rw \
-            --with-decryption --query Parameter.Value --output text)
-          echo "::add-mask::$token"
-          TF_VAR_<provider>_token=$token tofu apply -input=false -auto-approve
-```
-
-Pin each action to the commit of its latest release when the workflow is written. A deploy
-job in an app repository assumes its inventory reader role the same way, from a job that
-runs in one of the environments the role trusts.
-
-## Provider tokens
-
-Provider tokens live in SSM Parameter Store as SecureStrings encrypted with the project's
-key, never in state: the modules create no parameter. Plan roles read
-`/iac/<project>/*-read`, apply roles `/iac/<project>/*-rw`.
-
-The administrator stores a token from 1Password with an `iac-admin` session for the `iac`
-account:
-
-```sh
-scripts/iac-put-token <project> <provider>-rw op://<vault>/<item>/<field>
-```
-
-The script pipes `op read` into `aws ssm put-parameter --value file:///dev/stdin`, so the
-value never reaches an argument, a log or the terminal, and refuses to run with `set -x` or
-while the active profile has `cli_history = enabled`, since the CLI's history database
-records each command's parameters, the value among them. AWS CLI 2.34 rejects a piped `--cli-input-json file:///dev/stdin` body as invalid JSON, so
-the value goes through `--value` and the other fields as flags.
-
-## GitHub subjects
-
-Every trust is written only for immutable subjects, `repo:OWNER@OWNER-ID/REPO@REPO-ID:...`,
-so a renamed or re-created repository cannot inherit it. Repositories created after
-2026-07-15 use them by default; older ones opt in. Infrastructure repositories also
-customise their `sub`, so the apply role can trust one workflow on one branch: customising the
-claims changes the format of the whole `sub` claim. These are live steps, done per repository
-before its first plan run, since a trust written for the new format rejects a token in the
-old one.
-
-1. Infrastructure repository: opt in to immutable subjects and include `repo`, `context`,
-   `event_name` and `workflow_ref`:
-
-   ```sh
-   gh api --method PUT repos/<owner>/<repo>/actions/oidc/customization/sub --input - <<'EOF'
-   {"use_default": false, "use_immutable_subject": true,
-    "include_claim_keys": ["repo", "context", "event_name", "workflow_ref"]}
-   EOF
-   ```
-
-   App repository: opt in only, keeping the default claims:
-
-   ```sh
-   gh api --method PUT repos/<owner>/<app repo>/actions/oidc/customization/sub --input - <<'EOF'
-   {"use_default": true, "use_immutable_subject": true}
-   EOF
-   ```
-
-2. Verify, and take `subject_prefix` from the response's `sub_claim_prefix`:
-
-   ```sh
-   gh api repos/<owner>/<repo>/actions/oidc/customization/sub
-   ```
-
-3. Read the apply subject from a real token. Add this step to `11-tofu-apply.yml` before
-   `configure-aws-credentials`, dispatch it once on `main`, and remove it afterwards. The
-   token is masked; only its `sub`, which is not secret, is printed:
-
-   ```yaml
-   - name: Print OIDC subject
-     run: |
-       token=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-         "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
-       echo "::add-mask::$token"
-       payload=$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+')
-       while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
-       printf '%s' "$payload" | base64 -d | jq -r .sub
-   ```
-
-   The expected shape is
-   `<subject_prefix>:ref:refs/heads/main:event_name:workflow_dispatch:workflow_ref:<owner>/<repo>/.github/workflows/11-tofu-apply.yml@refs/heads/main`.
-
-4. Put the printed string in the org root's `apply_subject` and re-apply the org root.
-
-A mismatch is fixed in the trust, by correcting `apply_subject`, never by widening it to a
-wildcard; the module rejects `*` and `?` there. The plan role trusts
-`<subject_prefix>:pull_request:*` and `<subject_prefix>:ref:refs/heads/main:*`, where the
-colon after `main` keeps a branch such as `main-x` out. A reader role trusts
-`<subject_prefix>:environment:<name>` for each environment it lists, in the default form and
-with a trailing `:*`, since a job that runs in an environment presents the environment
-instead of its ref.
-
-## Rotation and break-glass
-
-- Provider tokens: create the new token, store it with `scripts/iac-put-token` (it
-  overwrites the parameter), run a plan to confirm, then revoke the old token.
-- KMS keys rotate their key material yearly (automatic rotation is on); nothing to do.
-- OIDC roles hold no secret. A repository's roles are cut off by removing it from the org
-  root's inputs and re-applying.
-- Break-glass, only when CI cannot run: the administrator signs in with `aws sso login` to
-  an `iac-admin` profile and runs `tofu` locally in the root with that session. The key
-  policies grant `iac-admin` use of every key, and the lockfile still guards concurrent runs.
-  The trail records the session like any other.
-- The guardrail SCP has no exception principal. Undoing one of its denies, for example to
-  delete a bucket, needs the management account to detach the SCP first; SCPs do not
-  restrict the management account itself.
 
 ## Sources
 
 Checked on 2026-12-10.
 
-- OpenTofu S3 backend, including `use_lockfile` and `kms_key_id`:
+- OpenTofu S3 backend (`endpoints`, `use_path_style`, `use_lockfile`, the `skip_*` arguments):
   <https://opentofu.org/docs/language/settings/backends/s3/>
-- OpenTofu state encryption, `aws_kms` key provider, `fallback` and `unencrypted`:
-  <https://opentofu.org/docs/language/state/encryption/>
-- OpenTofu source, a state read through a fallback is saved on the next persist:
-  <https://github.com/opentofu/opentofu/blob/main/internal/states/remote/state.go>
-- OpenTofu v1.10.0 release notes (native S3 locking):
-  <https://github.com/opentofu/opentofu/releases/tag/v1.10.0>
-- OpenTofu `tofu test` and mock providers: <https://opentofu.org/docs/cli/commands/test/>
+- OpenTofu source, lock object `<key>.tflock` written with `If-None-Match`:
+  <https://github.com/opentofu/opentofu/blob/main/internal/backend/remote-state/s3/client.go>
+- OpenTofu state encryption (variables in the block, the pbkdf2 16-character minimum, `enforced`,
+  `fallback`, the `unencrypted` migration): <https://opentofu.org/docs/language/state/encryption/>
+- OpenTofu environment variables (`TF_VAR_name`, `TF_ENCRYPTION`):
+  <https://opentofu.org/docs/cli/config/environment-variables/>
+- OpenTofu `tofu test` (test file `variables`, mock providers):
+  <https://opentofu.org/docs/cli/commands/test/>
+- OpenTofu source, `errored.tfstate` written through the root's encryption:
+  <https://github.com/opentofu/opentofu/blob/main/internal/backend/local/backend_apply.go>
+- OpenTofu state locking and `force-unlock`: <https://opentofu.org/docs/language/state/locking/>,
+  <https://opentofu.org/docs/cli/commands/force-unlock/>
 - OpenTofu `tofu providers lock`, one `-platform` per platform:
   <https://opentofu.org/docs/cli/commands/providers/lock/>
+- Cloudflare R2 API tokens (permissions, bucket scope at creation, secret shown once,
+  jurisdiction endpoints): <https://developers.cloudflare.com/r2/api/tokens/>
+- Cloudflare R2 data location (jurisdictions, fixed after creation):
+  <https://developers.cloudflare.com/r2/reference/data-location/>
+- Cloudflare R2 S3 API compatibility (region `auto`, conditional `PutObject`, no
+  `PutBucketVersioning`): <https://developers.cloudflare.com/r2/api/s3/api/>
+- Cloudflare R2 with the Terraform AWS provider (the three `skip_*` settings):
+  <https://developers.cloudflare.com/r2/examples/terraform-aws/>
+- integrations/github provider: authentication order (app, `token` or `GITHUB_TOKEN`,
+  `gh auth token`, anonymous), `github_actions_environment_variable` and `github_actions_variable`
+  import IDs: <https://github.com/integrations/terraform-provider-github/tree/main/docs>
+- GitHub fine-grained token permissions (environment variables under "Environments",
+  repository variables under "Variables"):
+  <https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens>
+- 1Password CLI `op run` (`--env-file`, masking, global `--account`):
+  <https://www.1password.dev/cli/reference/commands/run>
 - Dependabot supported ecosystems, `opentofu` (version updates, no security updates):
   <https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories>
-- GitHub OIDC reference, subject claims and customisation:
-  <https://docs.github.com/en/actions/reference/security/oidc>
-- GitHub REST API, OIDC subject customisation (`use_default`, `include_claim_keys`,
-  `use_immutable_subject`): <https://docs.github.com/en/rest/actions/oidc>
-- aws-actions/configure-aws-credentials v6.3.2:
-  <https://github.com/aws-actions/configure-aws-credentials>
-- AWS CLI `ssm put-parameter`:
-  <https://docs.aws.amazon.com/cli/latest/reference/ssm/put-parameter.html>
-- 1Password CLI `op read`: <https://www.1password.dev/cli/reference/commands/read>
-- CloudTrail organization trails:
-  <https://docs.aws.amazon.com/awscloudtrail/latest/userguide/creating-trail-organization.html>
-- CloudTrail S3 bucket policy:
-  <https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-s3-bucket-policy-for-cloudtrail.html>
-- AWS Organizations service control policies:
-  <https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html>
-- AWS managed policy `ViewOnlyAccess`:
-  <https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ViewOnlyAccess.html>
-- Terraform AWS provider 6.x resources (`aws_s3_bucket*`, `aws_kms_key`,
-  `aws_iam_openid_connect_provider`, `aws_cloudtrail`, `aws_organizations_policy`,
-  `aws_ssoadmin_*`): <https://registry.terraform.io/providers/hashicorp/aws/latest/docs>
