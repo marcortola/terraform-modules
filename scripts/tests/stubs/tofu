@@ -10,8 +10,9 @@ if [[ -n ${GH_PATH:-} ]]; then
   gh_path=present
   [[ -e $GH_PATH ]] || gh_path=missing
 fi
-printf 'gh_config_dir=%s entries=%s gh_path=%s tf_workspace=%s hcloud_token=%s\n' \
+printf 'gh_config_dir=%s entries=%s gh_path=%s tf_workspace=%s hcloud_token=%s tf_var_x=%s tf_encryption=%s github_base_url=%s\n' \
   "${GH_CONFIG_DIR:-unset}" "$entries" "$gh_path" "${TF_WORKSPACE+set}" "${HCLOUD_TOKEN+set}" \
+  "${TF_VAR_x+set}" "${TF_ENCRYPTION+set}" "${GITHUB_BASE_URL+set}" \
   >>"$STUB_LOG/tofu.env"
 if [[ $1 == -chdir=* ]]; then
   cd "${1#-chdir=}"

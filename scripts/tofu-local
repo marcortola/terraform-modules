@@ -301,7 +301,8 @@ if [[ $mode == apply ]]; then
     die "could not read the checkout's status"
   [[ -z $changes ]] || die "the checkout has uncommitted changes"
   ignored=$(git -C "$root" ls-files --others --ignored --exclude-standard -- \
-    '*.tf' '*.tf.json' '*.tfvars' '*.tfvars.json' ':(exclude,glob)**/.terraform/**') ||
+    '*.tf' '*.tf.json' '*.tofu' '*.tofu.json' '*.tfvars' '*.tfvars.json' \
+    ':(exclude,glob)**/.terraform/**') ||
     die "could not list the root's ignored files"
   [[ -z $ignored ]] || die "the root holds ignored configuration or variable files"
   default_branch=$(git -C "$top" ls-remote --symref origin HEAD |
@@ -336,12 +337,12 @@ export GH_CONFIG_DIR=$work/gh
 export GH_PATH=$work/no-gh
 export TOFU_LOCAL_STATUS=$work/status
 export TF_INPUT=0
-# Only the env file supplies credentials, and nothing inherited selects another workspace or
-# data directory, adds arguments, or turns on logging that could record a value.
-unset TF_WORKSPACE TF_DATA_DIR TF_LOG TF_LOG_PATH TF_LOG_CORE TF_LOG_PROVIDER \
-  AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_CONFIG_FILE \
-  AWS_SHARED_CREDENTIALS_FILE HCLOUD_TOKEN CLOUDFLARE_API_TOKEN GITHUB_TOKEN GH_TOKEN
-unset "${!TF_CLI_ARGS@}"
+# Only the env file supplies credentials and inputs, and nothing inherited selects another
+# workspace, data directory, encryption or API host, adds arguments, or turns on logging that
+# could record a value.
+unset TF_WORKSPACE TF_DATA_DIR TF_ENCRYPTION GH_TOKEN
+unset "${!TF_LOG@}" "${!TF_CLI_ARGS@}" "${!TF_VAR_@}" "${!AWS_@}" "${!HCLOUD_@}" \
+  "${!CLOUDFLARE_@}" "${!GITHUB_@}"
 
 self=$(readlink -f "${BASH_SOURCE[0]}")
 

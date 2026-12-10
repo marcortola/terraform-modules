@@ -137,7 +137,9 @@ run_piped() {
 
 new_case plan_reads_without_lock github
 # Inherited credentials and settings never reach tofu: only the env file supplies them.
-GITHUB_TOKEN=inherited-token TF_WORKSPACE=staging HCLOUD_TOKEN=inherited-token run_tl "" plan infra
+# Plan runs without a terminal, as the agent and the drift check run it.
+GITHUB_TOKEN=inherited-token TF_WORKSPACE=staging HCLOUD_TOKEN=inherited-token TF_VAR_x=inherited \
+  TF_ENCRYPTION=inherited GITHUB_BASE_URL=inherited run_piped "" plan infra
 assert_rc 0
 assert_has "$STUB_LOG/tofu.argv" "init -input=false"
 assert_lacks "$STUB_LOG/tofu.argv" "-lockfile=readonly"
@@ -288,21 +290,19 @@ assert_no_secret
 # --- recovery ---
 
 new_case push_errored_pushes_the_decrypted_state_and_deletes_it
-printf '%s
-' '{"version":4,"serial":8,"lineage":"errored-lineage"}' >"$repo/infra/errored.tfstate"
+printf '%s\n' '{"version":4,"serial":8,"lineage":"errored-lineage"}' >"$repo/infra/errored.tfstate"
 run_tl "yes" push-errored infra
 assert_rc 0
 assert_has "$STUB_LOG/tofu.argv" "init -input=false -lockfile=readonly"
 assert_has "$STUB_LOG/tofu.argv" "state pull"
-assert_has "$STUB_LOG/tofu.argv" "state push -"
+grep -qx 'state push -' "$STUB_LOG/tofu.argv" || fail "state push - not run against the root"
 assert_has "$STUB_LOG/pushed" '"lineage":"errored-lineage"'
 assert_absent "$repo/infra/errored.tfstate"
 assert_has "$STUB_LOG/op.env" "APPLY_ONLY"
 assert_no_secret
 
 new_case push_errored_pushes_nothing_when_the_pull_fails
-printf '%s
-' '{"version":4,"serial":8,"lineage":"errored-lineage"}' >"$repo/infra/errored.tfstate"
+printf '%s\n' '{"version":4,"serial":8,"lineage":"errored-lineage"}' >"$repo/infra/errored.tfstate"
 STUB_PULL_RC=1 run_tl "yes" push-errored infra
 assert_rc 1
 assert_lacks "$STUB_LOG/tofu.argv" "state push"

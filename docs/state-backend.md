@@ -69,8 +69,10 @@ granted.
 
 ### Adding a bucket to the read token
 
-Cloudflare's docs describe no dashboard control that changes the buckets of an existing token
-(R2 API tokens and Account API tokens pages, checked 2026-12-10), but the API's "Update Token"
+First try the dashboard: Cloudflare's "Create API token" page says "You can also edit a token
+after creation" (checked 2026-12-10). In Manage Account, Account API Tokens, edit the read token
+and add the bucket to its R2 scope, then run the check below. Whether the editor offers R2
+bucket scope is not documented; if it does not, use the API. Its "Update Token"
 (`PUT /accounts/{account_id}/tokens/{token_id}`) replaces a token's policies, and is separate
 from "Roll Token" (`PUT .../tokens/{token_id}/value`), the one call that issues a new value. An
 R2 token's Access Key ID is the token's ID and its Secret Access Key the SHA-256 of its value,
@@ -148,10 +150,8 @@ terraform {
 - `skip_s3_checksum`: OpenTofu's docs give it for S3 APIs that do not validate AWS checksums.
 
 The backend reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from the environment, which
-`tofu-local` fills from the block it runs with. Those two variables hold the R2 key pair, so a
-root that also uses the `hashicorp/aws` provider passes that provider its AWS credentials
-explicitly (`access_key = var.aws_access_key_id` and the like), never from the environment, which
-would hand it the R2 pair. R2 has no object versioning
+`tofu-local` fills from the block it runs with; those two variables hold the R2 key pair. R2 has
+no object versioning
 (`PutBucketVersioning` is not implemented), so the bucket keeps no state history: a state lost
 to a bad apply is rebuilt with `import` blocks.
 
@@ -274,9 +274,10 @@ A root whose lock file names the `integrations/github` provider, from any regist
 when its block maps no `GITHUB_TOKEN`. `GH_PATH` names a missing file, so the provider's
 `gh auth token` fallback fails, `gh`'s keyring included, and `GH_CONFIG_DIR` points at an empty
 temporary directory. Before `op run`, `tofu-local` clears what the caller's shell could add:
-`TF_WORKSPACE`, `TF_DATA_DIR`, `TF_CLI_ARGS` and `TF_CLI_ARGS_*`, the `TF_LOG*` variables (a log
-can record a value), `AWS_*` credentials and profiles, `HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`,
-`GITHUB_TOKEN` and `GH_TOKEN`; only the env file supplies credentials. Only the default workspace
+`TF_WORKSPACE`, `TF_DATA_DIR`, `TF_ENCRYPTION` (it overrides the code's encryption block),
+`GH_TOKEN`, and every variable named `TF_LOG*` (a log can record a value), `TF_CLI_ARGS*`,
+`TF_VAR_*`, `AWS_*`, `HCLOUD_*`, `CLOUDFLARE_*` or `GITHUB_*` (credentials, inputs and API
+hosts); only the env file supplies credentials and inputs. Only the default workspace
 is supported. `tofu-local` refuses to run under `set -x`; no value reaches an argument, a file or
 its own output, and `op` masks any value a child prints.
 
