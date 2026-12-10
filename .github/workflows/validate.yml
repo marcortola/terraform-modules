@@ -83,19 +83,19 @@ jobs:
         with:
           tofu_version: "1.13.11"
 
-      - name: Terraform Init
+      - name: Init
         if: steps.changes.outputs.run == 'true'
         run: $TF_CLI init -backend=false
         working-directory: modules/${{ matrix.module }}
 
-      - name: Terraform Validate
+      - name: Validate
         if: steps.changes.outputs.run == 'true'
         run: $TF_CLI validate
         working-directory: modules/${{ matrix.module }}
 
-      # Only modules with tests/*.tftest.hcl files have Terraform tests; they mock their
-      # providers, so they need no credentials.
-      - name: Terraform Test
+      # Only modules with tests/*.tftest.hcl files have tests; they mock their providers, so
+      # they need no credentials.
+      - name: Test
         if: steps.changes.outputs.run == 'true' && hashFiles(format('modules/{0}/tests/*.tftest.hcl', matrix.module)) != ''
         run: $TF_CLI test
         working-directory: modules/${{ matrix.module }}
