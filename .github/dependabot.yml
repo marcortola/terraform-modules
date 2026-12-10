@@ -9,8 +9,13 @@ version: 2
 # alerts" and "Dependabot security updates" enabled, "Grouped security updates" disabled. This
 # file defines no security group, so that toggle would bundle the fixes into one pull request.
 updates:
+  # The aws/* modules target OpenTofu but declare providers in .tf files with the same
+  # required_providers syntax, whose provider updates the terraform ecosystem raises.
   - package-ecosystem: terraform
     directories:
+      - /modules/aws/github-oidc
+      - /modules/aws/iac-backend
+      - /modules/aws/org-guardrails
       - /modules/cloudflare/auth
       - /modules/cloudflare/dns
       - /modules/cloudflare/redirect
