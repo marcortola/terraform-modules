@@ -346,8 +346,9 @@ scripts/iac-put-token <project> <provider>-rw op://<vault>/<item>/<field>
 ```
 
 The script pipes `op read` into `aws ssm put-parameter --value file:///dev/stdin`, so the
-value never reaches an argument, a log or the terminal, and refuses to run with `set -x`.
-AWS CLI 2.34 rejects a piped `--cli-input-json file:///dev/stdin` body as invalid JSON, so
+value never reaches an argument, a log or the terminal, and refuses to run with `set -x` or
+while the active profile has `cli_history = enabled`, since the CLI's history database
+records each command's parameters, the value among them. AWS CLI 2.34 rejects a piped `--cli-input-json file:///dev/stdin` body as invalid JSON, so
 the value goes through `--value` and the other fields as flags.
 
 ## GitHub subjects

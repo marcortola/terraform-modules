@@ -54,6 +54,15 @@ for tool in op aws; do
   }
 done
 
+# With cli_history enabled in the active profile, the AWS CLI records each command's
+# parameters, the value among them, in ~/.aws/cli/history/history.db. configure get reads
+# the same profile (AWS_PROFILE or the default) and exits 1 when the setting is absent.
+if [[ $(aws configure get cli_history || true) == enabled ]]; then
+  echo "$0: AWS CLI history is enabled for this profile and would record the value;" \
+    "run 'aws configure set cli_history disabled' first" >&2
+  exit 1
+fi
+
 parameter=/iac/$project/$name
 
 # put-parameter reads the value from stdin through --value file:///dev/stdin (with AWS CLI
