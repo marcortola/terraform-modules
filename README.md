@@ -11,7 +11,7 @@ and for an **AWS** state backend ([docs/state-backend.md](docs/state-backend.md)
   `tests/*.tftest.hcl` files) mock their providers, so they need no credentials. The
   `cloudflare/auth` Worker tests need Node 22 or later (`node --test 'modules/cloudflare/auth/**/*.test.js'`).
 - Hetzner Cloud API token
-- Cloudflare API token (for the Cloudflare modules): pass it as `token`, or leave `token` unset and export `CLOUDFLARE_API_TOKEN`, which the provider reads from the environment
+- Cloudflare API token (for the Cloudflare modules): pass it as `token`, or leave `token` unset and export `CLOUDFLARE_API_TOKEN`, which the provider reads from the environment (v1.15.0 or later; older versions require `token`)
 - S3 credentials (for object storage module)
 
 ## Modules
@@ -321,6 +321,10 @@ module "database" {
 - `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
   through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
   newly created servers, since `user_data` is in `ignore_changes`
+- `ssh_key_resource` only sets root's key on newly created servers: `ssh_keys` is in
+  `ignore_changes` (v1.15.0 or later), because the Hetzner API does not return it, so an
+  imported server would otherwise plan a replacement. Changing the key no longer replaces
+  existing servers; rotate it on them through cloud-init or by hand
 
 ---
 
@@ -425,6 +429,10 @@ module "worker" {
 - `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
   through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
   newly created servers, since `user_data` is in `ignore_changes`
+- `ssh_key_resource` only sets root's key on newly created servers: `ssh_keys` is in
+  `ignore_changes` (v1.15.0 or later), because the Hetzner API does not return it, so an
+  imported server would otherwise plan a replacement. Changing the key no longer replaces
+  existing servers; rotate it on them through cloud-init or by hand
 
 ---
 

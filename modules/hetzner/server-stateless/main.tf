@@ -67,7 +67,9 @@ resource "hcloud_server" "server" {
   rebuild_protection = var.prevent_destroy
 
   lifecycle {
-    ignore_changes = [user_data]
+    # Both are read only at creation, and the Hetzner API does not return ssh_keys,
+    # so an imported server would otherwise plan a replacement.
+    ignore_changes = [user_data, ssh_keys]
   }
 }
 
