@@ -321,10 +321,15 @@ module "database" {
 - `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
   through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
   newly created servers, since `user_data` is in `ignore_changes`
-- `ssh_key_resource` only sets root's key on newly created servers: `ssh_keys` is in
-  `ignore_changes` (v1.15.0 or later), because the Hetzner API does not return it, so an
-  imported server would otherwise plan a replacement. Changing the key no longer replaces
-  existing servers; rotate it on them through cloud-init or by hand
+- `ssh_key_resource` only takes effect on newly created servers, both as the server's
+  Hetzner `ssh_keys` entry (root's key; root cannot log in) and as `kamal`'s cloud-init key.
+  `ssh_keys` is in `ignore_changes` (v1.15.0 or later) because the Hetzner API does not
+  return it, so an imported server would otherwise plan a replacement. Changing the key no
+  longer touches existing servers: rotate `kamal`'s key on them by hand, or recreate a
+  stateless server with `tofu apply -replace`
+- `public_net` (IPv4 on, IPv6 off) is in `ignore_changes` (v1.15.0 or later): the Hetzner
+  API does not return it, so an imported server would otherwise plan an in-place update
+  that powers the server off and on
 
 ---
 
@@ -429,10 +434,15 @@ module "worker" {
 - `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
   through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
   newly created servers, since `user_data` is in `ignore_changes`
-- `ssh_key_resource` only sets root's key on newly created servers: `ssh_keys` is in
-  `ignore_changes` (v1.15.0 or later), because the Hetzner API does not return it, so an
-  imported server would otherwise plan a replacement. Changing the key no longer replaces
-  existing servers; rotate it on them through cloud-init or by hand
+- `ssh_key_resource` only takes effect on newly created servers, both as the server's
+  Hetzner `ssh_keys` entry (root's key; root cannot log in) and as `kamal`'s cloud-init key.
+  `ssh_keys` is in `ignore_changes` (v1.15.0 or later) because the Hetzner API does not
+  return it, so an imported server would otherwise plan a replacement. Changing the key no
+  longer touches existing servers: rotate `kamal`'s key on them by hand, or recreate a
+  stateless server with `tofu apply -replace`
+- `public_net` (IPv4 on, IPv6 off) is in `ignore_changes` (v1.15.0 or later): the Hetzner
+  API does not return it, so an imported server would otherwise plan an in-place update
+  that powers the server off and on
 
 ---
 
