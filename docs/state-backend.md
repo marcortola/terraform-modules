@@ -21,8 +21,9 @@ Docs checked on 2026-12-10 are listed under [Sources](#sources).
 
 | Credential                                  | Scope                                                       | Used by                        |
 |---------------------------------------------|-------------------------------------------------------------|--------------------------------|
+| R2 "Admin Read & Write" token               | per Cloudflare account: its buckets                         | the account's `r2` root (Marc) |
+| R2 "Admin Read only" token                  | per Cloudflare account: its buckets and their objects       | `tofu-local plan`, drift check |
 | R2 "Object Read & Write" token              | the project's state bucket                                  | `tofu-local apply` (Marc)      |
-| R2 "Object Read only" token                 | per Cloudflare account: every state bucket in the account   | `tofu-local plan`, drift check |
 | State passphrase                            | per Cloudflare account: every root whose bucket is in it    | both                           |
 | Provider write tokens (Hetzner, Cloudflare) | the project                                                 | `tofu-local apply`             |
 | Provider read tokens (Hetzner, Cloudflare)  | the project                                                 | `tofu-local plan`, drift check |
@@ -32,12 +33,20 @@ Docs checked on 2026-12-10 are listed under [Sources](#sources).
 Marc creates every value straight into 1Password; the agent receives only `op://` references,
 through the repository's [`.tofu-local.env`](#tofu-localenv), and never reads a value.
 
+**Buckets in code, one root per account.** Each Cloudflare account has one `r2` root that manages
+every bucket in it: each project's `<project>-tfstate` and, for a project with a database, its
+`<project>-pitr`. R2's bucket permissions ("Admin Read & Write", "Admin Read only") apply to the
+whole account; only the object permissions can be limited to chosen buckets (R2 API tokens docs).
+So the account-wide write permission sits with that one root, which only Marc applies, and every
+project root keeps a write token limited to its own state bucket: a leaked project write token
+can alter or delete one bucket's state, and reads it only as ciphertext.
+
 **One read token and one passphrase per Cloudflare account.** The readers, the agent's plans and
 the weekly drift check, are the same for every project, so each Cloudflare account has one
-"Object Read only" token scoped to its state buckets and one passphrase: two of each in all,
-instead of one per project. Write tokens stay per project, so a leaked write token can alter or
-delete one bucket's state, and reads it only as ciphertext. A new project's bucket joins the
-account's read token as in [Adding a bucket to the read token](#adding-a-bucket-to-the-read-token).
+"Admin Read only" token and one passphrase: two of each in all. The bucket permission is what the
+`r2` root's plan needs, and it covers every bucket in the account, so a new bucket needs no token
+change. It also reads every object in the account: state, which the passphrase decrypts, and
+pgBackRest repositories, which stay encrypted with a cipher the readers do not hold.
 
 **GitHub tokens.** A fine-grained personal access token has one resource owner, so each owner
 (user or organisation) whose repositories receive deploy variables gets its own read and write
@@ -45,74 +54,35 @@ token, limited to the repositories involved. Environment variables fall under th
 repository permission and repository variables under "Variables"; "Metadata" read is always
 granted.
 
-## New project (Marc, in the dashboards)
+R2 tokens are created under R2 object storage > Account Details > API Tokens > Manage > Create
+Account API token. Save the Token value, Access Key ID and Secret Access Key to a new 1Password
+item at once; the secret is not shown again. The `r2` root's provider takes the Token value
+(`CLOUDFLARE_API_TOKEN`) and its backend the key pair; a project root's backend takes the pair.
 
-1. **Bucket.** Cloudflare dashboard of the project's account > R2 object storage > Create
-   bucket: name `<project>-tfstate`, Location > Specify jurisdiction > European Union. The
-   jurisdiction cannot be changed after creation.
-2. **Read & write token.** R2 object storage > Account Details > API Tokens > Manage > Create
-   Account API token: permission "Object Read & Write", applied to the `<project>-tfstate`
-   bucket only. Save the Access Key ID and Secret Access Key to a new 1Password item at once;
-   the secret is not shown again.
-3. **Read-only token.** The account's first state bucket: the same steps, with permission
-   "Object Read only", applied to `<project>-tfstate`, in an item named for the account
-   (`<account> R2 read`). Every later bucket in the account is added to that token instead
-   ([Adding a bucket to the read token](#adding-a-bucket-to-the-read-token)).
-4. **Passphrase.** The account's first state bucket only: a generated 1Password password of 32
-   characters or more (pbkdf2 requires at least 16), in its own item (`<account> state
-   passphrase`); every later project in the account reuses it. Losing it loses the state of
-   every root in the account: there is no other copy of the key.
-5. **Provider tokens.** Hetzner and Cloudflare read and write tokens for the project, and the
-   owner's GitHub read and write tokens if they do not exist yet, each in its own item.
-6. Give the agent the `op://` references (vault, item, field), never the values. The agent
+## New Cloudflare account (Marc, once per account)
+
+1. **The `r2` root's bucket.** Cloudflare dashboard > R2 object storage > Create bucket: the
+   bucket of the project that holds the account's `r2` root, Location > Specify jurisdiction >
+   European Union. The jurisdiction cannot be changed after creation. The root's first apply
+   imports it, so it is in code like every other bucket.
+2. **Admin tokens.** "Admin Read & Write" in an item named `<account> R2 admin`, and "Admin Read
+   only" in `<account> R2 read`.
+3. **Passphrase.** A generated 1Password password of 32 characters or more (pbkdf2 requires at
+   least 16), in its own item (`<account> state passphrase`); every project in the account reuses
+   it. Losing it loses the state of every root in the account: there is no other copy of the key.
+
+## New project
+
+1. **Buckets.** A pull request adds `<project>-tfstate` (and `<project>-pitr` if the project has
+   a database) to the account's `r2` root, each with `jurisdiction = "eu"` and `prevent_destroy`;
+   Marc applies it with `tofu-local apply`. No lifecycle rule: R2 already aborts incomplete
+   multipart uploads seven days after they start (R2 object lifecycles docs).
+2. **Read & write token** (Marc). Permission "Object Read & Write", applied to the
+   `<project>-tfstate` bucket only, in its own item.
+3. **Provider tokens** (Marc). Hetzner and Cloudflare read and write tokens for the project, and
+   the owner's GitHub read and write tokens if they do not exist yet, each in its own item.
+4. Marc gives the agent the `op://` references (vault, item, field), never the values. The agent
    writes them into the repository's `.tofu-local.env`.
-
-### Adding a bucket to the read token
-
-First try the dashboard: Cloudflare's "Create API token" page says "You can also edit a token
-after creation" (checked 2026-12-10). In Manage Account, Account API Tokens, edit the read token
-and add the bucket to its R2 scope, then run the check below. Whether the editor offers R2
-bucket scope is not documented; if it does not, use the API. Its "Update Token"
-(`PUT /accounts/{account_id}/tokens/{token_id}`) replaces a token's policies, and is separate
-from "Roll Token" (`PUT .../tokens/{token_id}/value`), the one call that issues a new value. An
-R2 token's Access Key ID is the token's ID and its Secret Access Key the SHA-256 of its value,
-so updating the policies leaves the S3 key pair in 1Password unchanged. That last step is
-inferred from the docs; the first bucket added confirms it (the check below).
-
-On the API path, Marc runs it once per new bucket, with an API token holding
-`Account API Tokens Write` that he creates for the purpose (a 7-day expiry is enough) and
-keeps in 1Password. The token reaches `curl` through `op run` and a config on standard input,
-never an argument; `<read token id>` is the read token's Access Key ID. In a
-scratch directory outside any repository:
-
-```sh
-# cf-tokens.env holds one line:
-#   CLOUDFLARE_TOKENS_API="op://Infrastructure/<account> Cloudflare token admin/credential"
-cf() {
-  op run --account <1Password account> --env-file cf-tokens.env -- bash -c '
-    printf "header = \"Authorization: Bearer %s\"\n" "$CLOUDFLARE_TOKENS_API" |
-      curl --config - --silent --show-error --fail "$@"' cf "$@"
-}
-url="https://api.cloudflare.com/client/v4/accounts/<account id>/tokens/<read token id>"
-
-# The token's current settings, as the documented request body: no IDs, timestamps or metadata.
-cf "$url" | jq '.result
-  | {name, status, condition, expires_on, not_before,
-     policies: [.policies[] | {effect, resources, permission_groups: [.permission_groups[] | {id}]}]}
-  | with_entries(select(.value != null))' >read-token.json
-jq '.policies[].resources' read-token.json  # one policy, the account's state buckets
-
-jq '.policies[0].resources["com.cloudflare.edge.r2.bucket.<account id>_eu_<project>-tfstate"] = "*"' \
-  read-token.json >read-token.new.json
-cf --request PUT --header "Content-Type: application/json" --data-binary @read-token.new.json "$url" |
-  jq '.success'
-```
-
-The bucket resource is `com.cloudflare.edge.r2.bucket.<account id>_<jurisdiction>_<bucket>`,
-`eu` for these buckets. Check: once the new root has state, `tofu-local plan` on it and on a root
-in an existing bucket both run with the read pair. If the new root's plan is refused access, the
-update changed the key pair or missed the bucket: fall back to a read token per project and say
-so here.
 
 ## Backend block
 
@@ -491,8 +461,10 @@ Checked on 2026-12-10.
   <https://opentofu.org/docs/cli/commands/force-unlock/>
 - OpenTofu `tofu providers lock`, one `-platform` per platform:
   <https://opentofu.org/docs/cli/commands/providers/lock/>
-- Cloudflare R2 API tokens (permissions, bucket scope at creation, secret shown once,
-  jurisdiction endpoints): <https://developers.cloudflare.com/r2/api/tokens/>
+- Cloudflare R2 API tokens (Admin permissions account-wide, Object permissions per bucket,
+  secret shown once, jurisdiction endpoints): <https://developers.cloudflare.com/r2/api/tokens/>
+- Cloudflare R2 object lifecycles (default rule aborting multipart uploads after seven days):
+  <https://developers.cloudflare.com/r2/buckets/object-lifecycles/>
 - Cloudflare R2 data location (jurisdictions, fixed after creation):
   <https://developers.cloudflare.com/r2/reference/data-location/>
 - Cloudflare R2 S3 API compatibility (region `auto`, conditional `PutObject`, no
@@ -525,13 +497,6 @@ Checked on 2026-12-10.
   <https://github.com/integrations/terraform-provider-github/blob/v6.13.0/github/provider.go>;
   `gh` reading its token from the environment, then its config, then the keyring:
   <https://github.com/cli/cli/blob/trunk/internal/config/config.go>
-- Cloudflare Account API tokens (creation and verification only):
-  <https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/>; API
-  "Update Token" (`name` and `policies` required, `Account API Tokens Write`, no `value` in the
-  response): <https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/update/>;
-  "Token Details": <https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/get/>;
-  "Roll Token", the separate call that issues a new value:
-  <https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/subresources/value/methods/update/>
 - curl `--config -` (options read from standard input, kept out of the process table):
   <https://curl.se/docs/manpage.html#-K>
 - OpenSSH `ssh-keyscan -H` hashing `[host]:port` for a non-default port:
