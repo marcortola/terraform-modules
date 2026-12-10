@@ -710,24 +710,24 @@ module "iac_backend" {
 }
 ```
 
-| Variable                  | Required | Default                                                     | Description                                                       |
-|---------------------------|----------|-------------------------------------------------------------|-------------------------------------------------------------------|
-| `projects`                | yes      | -                                                           | Map of project name to `key_user_role_arns`, the roles that may use its key |
-| `admin_role_name_pattern` | no       | `aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_iac-admin_*` | Role name pattern of the admin permission set's roles             |
+| Variable                  | Required | Default                                                       | Description                                                                 |
+|---------------------------|----------|---------------------------------------------------------------|-----------------------------------------------------------------------------|
+| `projects`                | yes      | -                                                             | Map of project name to `key_user_role_arns`, the roles that may use its key |
+| `admin_role_name_pattern` | no       | `aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_iac-admin_*` | Role name pattern of the admin permission set's roles                       |
 
 Project names are 1-42 lower-case letters, digits and hyphens, so the bucket name stays
 within 63 characters. `admin_role_name_pattern` needs the region segment of the role path,
 which IAM Identity Center adds in every region but `us-east-1`; the setup enables it in
 `eu-central-1`.
 
-| Output                  | Description                                                             |
-|-------------------------|-------------------------------------------------------------------------|
-| `projects`              | Per project: `state_bucket_name`, `state_bucket_arn`, `state_key_arn`, `state_key_alias` |
-| `inventory_bucket_name` | Inventory bucket name                                                   |
-| `inventory_bucket_arn`  | Inventory bucket ARN                                                    |
-| `org_state_bucket_name` | Org-state bucket name                                                   |
-| `org_state_bucket_arn`  | Org-state bucket ARN                                                    |
-| `org_state_key_arn`     | Org-state key ARN                                                       |
+| Output                  | Description                                                                                |
+|-------------------------|--------------------------------------------------------------------------------------------|
+| `projects`              | Per project: `state_bucket_name`, `state_bucket_arn`, `state_key_arn`, `state_key_alias`   |
+| `inventory_bucket_name` | Inventory bucket name                                                                      |
+| `inventory_bucket_arn`  | Inventory bucket ARN                                                                       |
+| `org_state_bucket_name` | Org-state bucket name                                                                      |
+| `org_state_bucket_arn`  | Org-state bucket ARN                                                                       |
+| `org_state_key_arn`     | Org-state key ARN                                                                          |
 | `guarded_bucket_arns`   | Every bucket ARN, available once versioning is on; `aws/org-guardrails`' `iac_bucket_arns` |
 
 ---
@@ -760,25 +760,25 @@ module "github_oidc" {
 }
 ```
 
-| Variable                      | Required | Default | Description                                                                 |
-|-------------------------------|----------|---------|-----------------------------------------------------------------------------|
-| `infrastructure_repositories` | yes      | -       | Map of key to `project`, `subject_prefix` and the exact `apply_subject`; keys prefix role names |
-| `projects`                    | yes      | -       | `aws/iac-backend`'s `projects` output                                       |
-| `inventory_bucket_arn`        | yes      | -       | `aws/iac-backend`'s `inventory_bucket_arn` output                           |
-| `org_state_bucket_arn`        | yes      | -       | `aws/iac-backend`'s `org_state_bucket_arn` output                           |
-| `workload_role_arns`          | no       | `{}`    | Per infrastructure repository, the workload-account roles its `plan` and `apply` roles may assume |
+| Variable                      | Required | Default | Description                                                                                         |
+|-------------------------------|----------|---------|-----------------------------------------------------------------------------------------------------|
+| `infrastructure_repositories` | yes      | -       | Map of key to `project`, `subject_prefix` and the exact `apply_subject`; keys prefix role names     |
+| `projects`                    | yes      | -       | `aws/iac-backend`'s `projects` output                                                               |
+| `inventory_bucket_arn`        | yes      | -       | `aws/iac-backend`'s `inventory_bucket_arn` output                                                   |
+| `org_state_bucket_arn`        | yes      | -       | `aws/iac-backend`'s `org_state_bucket_arn` output                                                   |
+| `workload_role_arns`          | no       | `{}`    | Per infrastructure repository, the workload-account roles its `plan` and `apply` roles may assume   |
 | `app_repositories`            | no       | `{}`    | Map of key to `subject_prefix`, `environments` and `inventory_object_key` (`<project>/<root>.json`) |
 
 The roles' trusts depend only on `infrastructure_repositories` and `app_repositories`, so
 `aws/iac-backend` can take the role ARNs for its key policies, and workload roles can trust
 them, without a dependency cycle.
 
-| Output                       | Description                                 |
-|------------------------------|---------------------------------------------|
-| `oidc_provider_arn`          | GitHub OIDC provider ARN                    |
-| `plan_role_arns`             | Plan role ARN per infrastructure repository |
+| Output                       | Description                                  |
+|------------------------------|----------------------------------------------|
+| `oidc_provider_arn`          | GitHub OIDC provider ARN                     |
+| `plan_role_arns`             | Plan role ARN per infrastructure repository  |
 | `apply_role_arns`            | Apply role ARN per infrastructure repository |
-| `inventory_reader_role_arns` | Reader role ARN per app repository          |
+| `inventory_reader_role_arns` | Reader role ARN per app repository           |
 
 ---
 
@@ -807,19 +807,19 @@ module "org_guardrails" {
 }
 ```
 
-| Variable                   | Required | Default    | Description                                                |
-|----------------------------|----------|------------|------------------------------------------------------------|
-| `iac_account_id`           | yes      | -          | ID of the `iac` member account                             |
-| `iac_bucket_arns`          | yes      | -          | `aws/iac-backend`'s `guarded_bucket_arns` output           |
-| `read_permission_set_name` | no       | `iac-read` | Name of the read-only permission set                       |
+| Variable                   | Required | Default    | Description                                      |
+|----------------------------|----------|------------|--------------------------------------------------|
+| `iac_account_id`           | yes      | -          | ID of the `iac` member account                   |
+| `iac_bucket_arns`          | yes      | -          | `aws/iac-backend`'s `guarded_bucket_arns` output |
+| `read_permission_set_name` | no       | `iac-read` | Name of the read-only permission set             |
 
-| Output                     | Description                                   |
-|----------------------------|-----------------------------------------------|
-| `trail_arn`                | Organization trail ARN                        |
-| `trail_bucket_name`        | Trail log bucket name                         |
-| `iac_guardrails_policy_id` | ID of the SCP on the `iac` account            |
-| `deny_leave_policy_id`     | ID of the SCP on the organisation root        |
-| `read_permission_set_arn`  | ARN of the read-only permission set           |
+| Output                     | Description                            |
+|----------------------------|----------------------------------------|
+| `trail_arn`                | Organization trail ARN                 |
+| `trail_bucket_name`        | Trail log bucket name                  |
+| `iac_guardrails_policy_id` | ID of the SCP on the `iac` account     |
+| `deny_leave_policy_id`     | ID of the SCP on the organisation root |
+| `read_permission_set_arn`  | ARN of the read-only permission set    |
 
 ---
 
