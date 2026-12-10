@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Store a provider token from 1Password as an SSM SecureString in the iac account.
+#
+#   scripts/iac-put-token <project> <name> <op-ref>
+#
+#   project  the project's state key alias is alias/<project>-tfstate
+#   name     <provider>-read (plan) or <provider>-rw (apply)
+#   op-ref   a 1Password secret reference, op://<vault>/<item>/<field>
+#
+# Writes /iac/<project>/<name>, encrypted with alias/<project>-tfstate, overwriting any
+# earlier value. Run it with an iac-admin session for the iac account (AWS_PROFILE or
+# credentials in the environment). The value goes from op to aws through a pipe only:
+# never an argument, a file or the terminal.
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 <project> <name> <op-ref>" >&2
+  echo "  name is <provider>-read or <provider>-rw; op-ref is op://<vault>/<item>/<field>" >&2
+  exit 2
+}
+
+# Tracing would print the command lines; the value never appears in them, but refuse it
+# so no one extends this script into leaking it.
+case $- in
+  *x*)
+    echo "$0: refusing to run with xtrace on" >&2
+    exit 1
+    ;;
+esac
+
+[[ $# -eq 3 ]] || usage
+
+project=$1
+name=$2
+op_ref=$3
+
+[[ $project =~ ^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$ ]] || {
+  echo "$0: project must be lower-case letters, digits and hyphens" >&2
+  exit 2
+}
+[[ $name =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?-(read|rw)$ ]] || {
+  echo "$0: name must be <provider>-read or <provider>-rw" >&2
+  exit 2
+}
+[[ $op_ref == op://* ]] || {
+  echo "$0: op-ref must be a 1Password secret reference, op://..." >&2
+  exit 2
+}
+
+for tool in op aws; do
+  command -v "$tool" >/dev/null || {
+    echo "$0: $tool is not on PATH" >&2
+    exit 1
+  }
+done
+
+parameter=/iac/$project/$name
+
+# put-parameter reads the value from stdin through --value file:///dev/stdin (with AWS CLI
+# 2.34, --cli-input-json file:///dev/stdin rejects a piped body as invalid JSON). It
+# starts only once op has written a first character, so a failed op read never sends an
+# empty value. Its output, the new version number, is discarded.
+op read --no-newline "$op_ref" | {
+  IFS= read -r -d '' -n 1 first || [[ -n $first ]] || {
+    echo "$0: op returned no value; nothing stored" >&2
+    exit 1
+  }
+  { printf '%s' "$first"; cat; } |
+    aws ssm put-parameter \
+      --name "$parameter" \
+      --type SecureString \
+      --key-id "alias/$project-tfstate" \
+      --overwrite \
+      --value file:///dev/stdin >/dev/null
+}
+
+echo "stored $parameter"
