@@ -41,7 +41,7 @@ jobs:
           - aws/org-guardrails
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
@@ -73,7 +73,7 @@ jobs:
 
       - name: Setup Terraform
         if: steps.changes.outputs.run == 'true' && !startsWith(matrix.module, 'aws/')
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.15.9"
 
@@ -104,7 +104,7 @@ jobs:
       # tests without npm dependencies. A failing test fails this leg and validate-complete.
       - name: Setup Node
         if: steps.changes.outputs.run == 'true' && matrix.module == 'cloudflare/auth'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
