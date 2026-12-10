@@ -79,10 +79,10 @@ R2 token's Access Key ID is the token's ID and its Secret Access Key the SHA-256
 so updating the policies leaves the S3 key pair in 1Password unchanged. That last step is
 inferred from the docs; the first bucket added confirms it (the check below).
 
-Marc runs it once per new bucket, with an API token holding `Account API Tokens Write` that he
-creates for the purpose (a 7-day expiry is enough) and keeps in 1Password. The token reaches
-`curl` through `op run` and a config on standard input, never an argument; `<read token id>` is
-the read token's Access Key ID. In a scratch directory outside any repository:
+On the API path, Marc runs it once per new bucket, with an API token holding
+`Account API Tokens Write` that he creates for the purpose (a 7-day expiry is enough) and
+keeps in 1Password. The token reaches `curl` through `op run` and a config on standard input,
+never an argument; `<read token id>` is the read token's Access Key ID. In a scratch directory outside any repository:
 
 ```sh
 # cf-tokens.env holds one line:
@@ -264,9 +264,10 @@ no changes asks "Rewrite the state?" instead; anything but "yes" exits 0 with no
 or a file, they refuse before resolving any credential.
 
 `apply` refuses uncommitted changes and untracked files (whatever `status.showUntrackedFiles`
-says), an ignored `*.tf`, `*.tf.json`, `*.tfvars` or `*.tfvars.json` in the root (tofu loads an
-ignored `*.auto.tfvars` all the same; `.terraform/` aside), a `HEAD` behind, ahead of or diverged
-from `origin`'s default branch (fetched first), and a root holding `errored.tfstate`. Every mode
+says), an ignored `*.tf`, `*.tf.json`, `*.tofu`, `*.tofu.json`, `*.tfvars` or `*.tfvars.json` in the
+root (tofu loads an ignored `*.auto.tfvars` all the same; `.terraform/` aside), a `HEAD` behind,
+ahead of or diverged from `origin`'s default branch (fetched first), and a root holding
+`errored.tfstate`. Every mode
 but `plan` runs `tofu init -lockfile=readonly`, so only the committed lock file's providers run
 with write credentials.
 
