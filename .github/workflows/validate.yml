@@ -131,7 +131,7 @@ jobs:
         working-directory: examples/r2-root
 
   # tofu-local's refusals and its plan, apply and recovery paths, against stubbed op, tofu and
-  # curl and real git; jq, git and shellcheck come with the runner image.
+  # curl and real git; jq, git, shellcheck and util-linux's script come with the runner image.
   tofu-local:
     name: tofu-local
     runs-on: ubuntu-latest
