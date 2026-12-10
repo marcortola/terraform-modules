@@ -223,11 +223,18 @@ assert_has "$STUB_LOG/tofu.argv" "plan -input=false -detailed-exitcode"
 assert_lacks "$STUB_LOG/tofu.argv" "apply "
 assert_no_secret
 
-new_case apply_skips_confirm_without_changes
+new_case apply_without_changes_applies_nothing_without_yes
 STUB_PLAN_RC=0 run_tl "" apply infra
 assert_rc 0
 assert_has "$case_dir/out" "No changes"
 assert_lacks "$STUB_LOG/tofu.argv" "apply "
+
+# The step that encrypts a plaintext state applies a plan without changes.
+new_case apply_without_changes_rewrites_the_state_after_yes
+STUB_PLAN_RC=0 run_tl "yes" apply infra
+assert_rc 0
+assert_has "$STUB_LOG/tofu.argv" "apply -input=false "
+assert_no_secret
 
 # --- recovery ---
 

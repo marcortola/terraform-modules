@@ -17,7 +17,8 @@
 #                 "apply in progress" and exits 3 instead when the root's lock object exists.
 #   apply         the [apply] block; only on a clean checkout whose HEAD is the fetched
 #                 default branch. Saves a plan, shows it, and applies that plan file only
-#                 after "yes".
+#                 after "yes". A plan without changes is applied on "yes" too, which only
+#                 rewrites the state; anything else exits 0 with nothing applied.
 #   push-errored  the [apply] block; pushes the root's errored.tfstate after "yes", then
 #                 deletes it.
 #   unlock        the [apply] block; tofu force-unlock <lock id> after "yes".
@@ -293,13 +294,19 @@ case $mode in
     in_op plan-out "$root" "$work/tfplan"
     case $(status) in
       no-changes)
-        echo "No changes; nothing to apply."
-        exit 0
+        # Applying a plan without changes still rewrites the state: the step that encrypts a
+        # plaintext state (docs/state-backend.md, "Encrypting a plaintext state") needs it.
+        echo "No changes. Applying the plan anyway only rewrites the state."
+        confirm "Rewrite the state?" || {
+          echo "Nothing applied."
+          exit 0
+        }
         ;;
-      changes) ;;
+      changes)
+        confirm "Apply the plan above?" || die "not applied"
+        ;;
       *) die "plan did not complete" ;;
     esac
-    confirm "Apply the plan above?" || die "not applied"
     in_op apply-saved "$root" "$work/tfplan"
     [[ $(status) == completed ]] || die "apply did not complete"
     ;;
