@@ -1,6 +1,7 @@
 variable "token" {
-  description = "CloudflareAPI Token"
+  description = "Cloudflare API token. Leave null to have the provider read CLOUDFLARE_API_TOKEN from the environment."
   type        = string
+  default     = null
   sensitive   = true
 }
 
