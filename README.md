@@ -11,7 +11,7 @@ and for an **AWS** state backend ([docs/state-backend.md](docs/state-backend.md)
   `tests/*.tftest.hcl` files) mock their providers, so they need no credentials. The
   `cloudflare/auth` Worker tests need Node 22 or later (`node --test 'modules/cloudflare/auth/**/*.test.js'`).
 - Hetzner Cloud API token
-- Cloudflare API token (for DNS/auth modules)
+- Cloudflare API token (for the Cloudflare modules): pass it as `token`, or leave `token` unset and export `CLOUDFLARE_API_TOKEN`, which the provider reads from the environment
 - S3 credentials (for object storage module)
 
 ## Modules
@@ -544,7 +544,7 @@ module "dns" {
 
 | Variable  | Required | Default | Description          |
 |-----------|----------|---------|----------------------|
-| `token`   | yes      | -       | Cloudflare API token |
+| `token`   | no       | `null`  | Cloudflare API token; `null` reads `CLOUDFLARE_API_TOKEN` |
 | `zone`    | yes      | -       | Domain name          |
 | `name`    | yes      | -       | Resource identifier  |
 | `records` | yes      | -       | Map of DNS records   |
@@ -584,7 +584,7 @@ module "auth" {
 
 | Variable               | Required | Default | Description                   |
 |------------------------|----------|---------|-------------------------------|
-| `token`                | yes      | -       | Cloudflare API token          |
+| `token`                | no       | `null`  | Cloudflare API token; `null` reads `CLOUDFLARE_API_TOKEN` |
 | `zone`                 | yes      | -       | Domain name                   |
 | `name`                 | yes      | -       | Resource identifier           |
 | `shared_auth_user`     | yes      | -       | HTTP Basic Auth username      |
@@ -655,7 +655,7 @@ module "redirect" {
 
 | Variable  | Required | Default | Description                                |
 |-----------|----------|---------|--------------------------------------------|
-| `token`   | yes      | -       | Cloudflare API token                       |
+| `token`   | no       | `null`  | Cloudflare API token; `null` reads `CLOUDFLARE_API_TOKEN` |
 | `zone`    | yes      | -       | Source domain (the one to redirect from)   |
 | `name`    | yes      | -       | Resource identifier                        |
 | `rules`   | no       | `{}`    | Map of redirect rules                      |
