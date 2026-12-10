@@ -1,9 +1,18 @@
 # Plan-only tests for the shared cloud-init text (cloudinit/shared.tpl) this module renders.
 # The cloudinit provider is mocked, so the tests assert on local.shared_cloud_config, the
 # templatefile() result the module passes to the first cloud-config part.
-# Needs Terraform 1.7+ for mock_provider.
+# Needs OpenTofu 1.8+ for mock_provider.
 
-mock_provider "hcloud" {}
+mock_provider "hcloud" {
+  # hcloud_server.firewall_ids takes numbers, and the ID OpenTofu generates for a mocked
+  # resource is a random string; a numeric firewall ID keeps the plan valid.
+  mock_resource "hcloud_firewall" {
+    defaults = {
+      id = "1"
+    }
+  }
+}
+
 mock_provider "cloudinit" {}
 
 variables {

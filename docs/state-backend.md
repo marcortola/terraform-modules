@@ -85,7 +85,7 @@ provider "aws" {
 }
 
 module "github_oidc" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/github-oidc?ref=v1.15.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/github-oidc?ref=v1.15.0"
 
   infrastructure_repositories = {
     "<repo key>" = {
@@ -117,7 +117,7 @@ module "github_oidc" {
 }
 
 module "iac_backend" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/iac-backend?ref=v1.15.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/iac-backend?ref=v1.15.0"
 
   projects = {
     "<project>" = {
@@ -130,7 +130,7 @@ module "iac_backend" {
 }
 
 module "org_guardrails" {
-  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/org-guardrails?ref=v1.15.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/aws/org-guardrails?ref=v1.15.0"
 
   providers = {
     aws = aws.management
@@ -252,6 +252,40 @@ primary method.
 
 3. Remove the `unencrypted` method and both `fallback` blocks, and set `enforced = true` on
    `state` and `plan`.
+
+## Moving a root to OpenTofu
+
+From v1.15.0 every module in this repository targets OpenTofu only, and the repository is
+`marcortola/tofu-modules` (formerly `marcortola/terraform-modules`; GitHub redirects the old
+URL, so older tags keep resolving, as long as no repository named
+`marcortola/terraform-modules` is created again). A root still on Terraform switches tool in
+the pull request that pins v1.15.0 or later. Besides running `tofu` wherever it ran
+`terraform` (the [workflows](#workflows) below pin OpenTofu 1.13.11), that pull request:
+
+1. Points every module `source` at `git::https://github.com/marcortola/tofu-modules.git`,
+   with a `ref` of v1.15.0 or later.
+
+2. Locks the providers with OpenTofu for every platform CI and the team run on, and commits
+   the lock file. Add one `-platform` per platform in use (`linux_amd64` covers
+   GitHub-hosted Ubuntu runners; a Mac on Apple silicon needs `darwin_arm64`):
+
+   ```sh
+   rm -f .terraform.lock.hcl
+   tofu init -backend=false
+   tofu providers lock -platform=linux_amd64 -platform=darwin_arm64
+   ```
+
+   The lock file then records `registry.opentofu.org/...` providers only; a
+   `registry.terraform.io/...` entry left in it means the old file was kept. `tofu init`
+   selects the newest version each constraint allows, not the one the old file recorded:
+   compare the `version` lines of both files and name every change in the pull request.
+
+3. Moves the Dependabot entry for the root's `.tf` directories from the `terraform`
+   ecosystem to `package-ecosystem: opentofu`. GitHub raises version updates for
+   `opentofu`, but no security updates.
+
+4. Leaves no old name behind: `git grep -n terraform-modules` prints nothing in the root's
+   repository, docs, `CLAUDE.md`/`AGENTS.md` and workflow comments included.
 
 ## Workflows
 
@@ -446,6 +480,10 @@ Checked on 2026-12-10.
 - OpenTofu v1.10.0 release notes (native S3 locking):
   <https://github.com/opentofu/opentofu/releases/tag/v1.10.0>
 - OpenTofu `tofu test` and mock providers: <https://opentofu.org/docs/cli/commands/test/>
+- OpenTofu `tofu providers lock`, one `-platform` per platform:
+  <https://opentofu.org/docs/cli/commands/providers/lock/>
+- Dependabot supported ecosystems, `opentofu` (version updates, no security updates):
+  <https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories>
 - GitHub OIDC reference, subject claims and customisation:
   <https://docs.github.com/en/actions/reference/security/oidc>
 - GitHub REST API, OIDC subject customisation (`use_default`, `include_claim_keys`,

@@ -16,12 +16,8 @@ concurrency:
 # Dependency, source and workflow edits always run the complete gate.
 jobs:
   validate:
-    name: Validate Terraform
+    name: Validate
     runs-on: ubuntu-latest
-    # aws/* modules are OpenTofu modules (S3 native locking needs OpenTofu 1.10.0 or later);
-    # every other module stays on Terraform.
-    env:
-      TF_CLI: ${{ startsWith(matrix.module, 'aws/') && 'tofu' || 'terraform' }}
     strategy:
       # One module's provider download flaking should not cancel the other legs and hide
       # whether they would have passed - especially now that validate-complete aggregates
@@ -36,6 +32,7 @@ jobs:
           - hetzner/object-storage
           - cloudflare/dns
           - cloudflare/auth
+          - cloudflare/redirect
           - aws/iac-backend
           - aws/github-oidc
           - aws/org-guardrails
@@ -71,33 +68,27 @@ jobs:
             echo 'Documentation-only change; validation check remains successful.'
           fi
 
-      - name: Setup Terraform
-        if: steps.changes.outputs.run == 'true' && !startsWith(matrix.module, 'aws/')
-        uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: "1.15.9"
-
       - name: Setup OpenTofu
-        if: steps.changes.outputs.run == 'true' && startsWith(matrix.module, 'aws/')
+        if: steps.changes.outputs.run == 'true'
         uses: opentofu/setup-opentofu@v2
         with:
           tofu_version: "1.13.11"
 
       - name: Init
         if: steps.changes.outputs.run == 'true'
-        run: $TF_CLI init -backend=false
+        run: tofu init -backend=false
         working-directory: modules/${{ matrix.module }}
 
       - name: Validate
         if: steps.changes.outputs.run == 'true'
-        run: $TF_CLI validate
+        run: tofu validate
         working-directory: modules/${{ matrix.module }}
 
       # Only modules with tests/*.tftest.hcl files have tests; they mock their providers, so
       # they need no credentials.
       - name: Test
         if: steps.changes.outputs.run == 'true' && hashFiles(format('modules/{0}/tests/*.tftest.hcl', matrix.module)) != ''
-        run: $TF_CLI test
+        run: tofu test
         working-directory: modules/${{ matrix.module }}
 
       # The cloudflare/auth Worker scripts are JavaScript; node:test runs their behaviour
@@ -113,9 +104,9 @@ jobs:
         run: node --test 'modules/cloudflare/auth/**/*.test.js'
 
   # Aggregates the matrix above into one check with a stable name. The individual legs are
-  # named "Validate Terraform (cloudflare/dns)" and so on, so they expand and rename as
-  # modules are added or renamed and cannot be listed as required status checks on the
-  # branch. This job can.
+  # named "Validate (cloudflare/dns)" and so on, so they expand and rename as modules are
+  # added or renamed and cannot be listed as required status checks on the branch. This job
+  # can.
   validate-complete:
     needs: validate
     if: always()

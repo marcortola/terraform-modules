@@ -1,5 +1,5 @@
 {
-  description = "Terraform modules development environment";
+  description = "OpenTofu modules development environment";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
@@ -7,10 +7,7 @@
     { nixpkgs, ... }:
     let
       system = "x86_64-linux";
-      pkgs = import nixpkgs {
-        inherit system;
-        config.allowUnfreePredicate = package: nixpkgs.lib.getName package == "terraform";
-      };
+      pkgs = nixpkgs.legacyPackages.${system};
       tools = with pkgs; [
         awscli2
         git
@@ -19,9 +16,8 @@
         opentofu
         shellcheck
         statix
-        terraform
-        terraform-ls
         tflint
+        tofu-ls
       ];
       requiredTools = [
         "aws"
@@ -30,10 +26,9 @@
         "nixfmt"
         "shellcheck"
         "statix"
-        "terraform"
-        "terraform-ls"
         "tflint"
         "tofu"
+        "tofu-ls"
       ];
     in
     {

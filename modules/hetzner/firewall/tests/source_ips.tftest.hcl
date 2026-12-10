@@ -1,4 +1,4 @@
-# Plan-only tests for per-rule source_ips. Needs Terraform 1.7+ for mock_provider.
+# Plan-only tests for per-rule source_ips. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "hcloud" {}
 
