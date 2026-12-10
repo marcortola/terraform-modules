@@ -12,22 +12,28 @@
         config.allowUnfreePredicate = package: nixpkgs.lib.getName package == "terraform";
       };
       tools = with pkgs; [
+        awscli2
         git
         nil
         nixfmt
+        opentofu
+        shellcheck
         statix
         terraform
         terraform-ls
         tflint
       ];
       requiredTools = [
+        "aws"
         "git"
         "nil"
         "nixfmt"
+        "shellcheck"
         "statix"
         "terraform"
         "terraform-ls"
         "tflint"
+        "tofu"
       ];
     in
     {

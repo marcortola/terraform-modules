@@ -1,6 +1,7 @@
 # Terraform Modules
 
-Reusable Terraform modules for provisioning infrastructure on **Hetzner Cloud** with **Cloudflare** integration.
+Reusable Terraform modules for provisioning infrastructure on **Hetzner Cloud** with **Cloudflare** integration,
+and OpenTofu modules for an **AWS** state backend ([docs/state-backend.md](docs/state-backend.md)).
 
 ## Prerequisites
 
@@ -8,6 +9,8 @@ Reusable Terraform modules for provisioning infrastructure on **Hetzner Cloud** 
   `nix develop`), but a compatible native installation also works. The Terraform module tests
   (`terraform test` in a module with `tests/*.tftest.hcl` files) need Terraform 1.7 or later. The
   `cloudflare/auth` Worker tests need Node 22 or later (`node --test 'modules/cloudflare/auth/**/*.test.js'`).
+- OpenTofu 1.10.0 or later for the `aws/*` modules, which the devShell also provides; their
+  tests run with `tofu test`. They need no AWS credentials to test, since they mock the provider.
 - Hetzner Cloud API token
 - Cloudflare API token (for DNS/auth modules)
 - S3 credentials (for object storage module)
@@ -24,6 +27,9 @@ Reusable Terraform modules for provisioning infrastructure on **Hetzner Cloud** 
 | [cloudflare/dns](#cloudflaredns)                     | DNS records                                         |
 | [cloudflare/auth](#cloudflareauth)                   | Worker-based HTTP auth and noindex headers          |
 | [cloudflare/redirect](#cloudflareredirect)           | Per-host 301/302 redirects via Single Redirects     |
+| [aws/iac-backend](#awsiac-backend)                   | OpenTofu state, inventory and org-state buckets     |
+| [aws/github-oidc](#awsgithub-oidc)                   | GitHub Actions OIDC provider and roles              |
+| [aws/org-guardrails](#awsorg-guardrails)             | Organization trail, SCPs and read permission set    |
 
 ## Complete Example
 
@@ -673,6 +679,147 @@ Rule fields:
 - The rule fires before origin: no backend is contacted.
 - Use `preserve_path = false` together with a fully-qualified `target_url` (e.g. `https://new-domain.com/welcome`) when you want every request on the source host to land on a fixed path.
 - **Required Cloudflare API token permission:** `Zone → Single Redirect → Edit` on the source zone, with Zone Resources scoped to include that zone. Without it, `terraform apply` fails with `request is not authorized`. (`Zone → Config Rules`, `Zone → Transform Rules`, and `Zone → WAF` permissions do NOT cover the `http_request_dynamic_redirect` phase used by this module.)
+
+---
+
+### aws/iac-backend
+
+OpenTofu state storage in an organisation's `iac` account: per project a state bucket
+`<project>-tfstate-<account id>` encrypted with its own customer managed key
+`alias/<project>-tfstate` (no S3 Bucket Key, so every decrypt is its own KMS event), an
+inventory bucket `inventory-<account id>` for objects keyed `<project>/<root>.json`, and an
+`org-state-<account id>` bucket, encrypted with `alias/org-state`, that only the admin
+permission set may write. Every bucket is versioned, blocks public access, enforces bucket
+ownership and denies requests without TLS or from another account. Buckets and keys carry
+`prevent_destroy`. The module creates no SSM parameter: a SecureString managed by OpenTofu
+would put its value in state. [docs/state-backend.md](docs/state-backend.md) shows how the
+three `aws/*` modules fit together and how a root uses the backend.
+
+```hcl
+module "iac_backend" {
+  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/iac-backend?ref=v1.15.0"
+
+  projects = {
+    example = {
+      key_user_role_arns = [
+        module.github_oidc.plan_role_arns["example-infrastructure"],
+        module.github_oidc.apply_role_arns["example-infrastructure"],
+      ]
+    }
+  }
+}
+```
+
+| Variable                  | Required | Default                                                       | Description                                                                 |
+|---------------------------|----------|---------------------------------------------------------------|-----------------------------------------------------------------------------|
+| `projects`                | yes      | -                                                             | Map of project name to `key_user_role_arns`, the roles that may use its key |
+| `admin_role_name_pattern` | no       | `aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_iac-admin_*` | Role name pattern of the admin permission set's roles                       |
+
+Project names are 1-42 lower-case letters, digits and hyphens, so the bucket name stays
+within 63 characters. `admin_role_name_pattern` needs the region segment of the role path,
+which IAM Identity Center adds in every region but `us-east-1`; the setup enables it in
+`eu-central-1`.
+
+| Output                  | Description                                                                                |
+|-------------------------|--------------------------------------------------------------------------------------------|
+| `projects`              | Per project: `state_bucket_name`, `state_bucket_arn`, `state_key_arn`, `state_key_alias`   |
+| `inventory_bucket_name` | Inventory bucket name                                                                      |
+| `inventory_bucket_arn`  | Inventory bucket ARN                                                                       |
+| `org_state_bucket_name` | Org-state bucket name                                                                      |
+| `org_state_bucket_arn`  | Org-state bucket ARN                                                                       |
+| `org_state_key_arn`     | Org-state key ARN                                                                          |
+| `guarded_bucket_arns`   | Every bucket ARN, available once versioning is on; `aws/org-guardrails`' `iac_bucket_arns` |
+
+---
+
+### aws/github-oidc
+
+The GitHub Actions OIDC provider (audience `sts.amazonaws.com`) in the `iac` account and
+least-privilege roles: per infrastructure repository a plan role (reads state and
+`/iac/<project>/*-read` parameters) and an apply role (writes state and the project's
+inventory prefix, reads `-rw` parameters, denied the org-state bucket); per app repository an
+inventory reader that reads one object. Trusts accept only immutable subjects,
+`repo:OWNER@OWNER-ID/REPO@REPO-ID:...`, and each repository's subject is set up before its
+first run ([docs/state-backend.md](docs/state-backend.md#github-subjects)).
+
+```hcl
+module "github_oidc" {
+  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/github-oidc?ref=v1.15.0"
+
+  infrastructure_repositories = {
+    example-infrastructure = {
+      project        = "example"
+      subject_prefix = "repo:<owner>@<owner-id>/<repo>@<repo-id>"
+      apply_subject  = "repo:<owner>@<owner-id>/<repo>@<repo-id>:ref:refs/heads/main:event_name:workflow_dispatch:workflow_ref:<owner>/<repo>/.github/workflows/11-tofu-apply.yml@refs/heads/main"
+    }
+  }
+
+  projects             = module.iac_backend.projects
+  inventory_bucket_arn = module.iac_backend.inventory_bucket_arn
+  org_state_bucket_arn = module.iac_backend.org_state_bucket_arn
+}
+```
+
+| Variable                      | Required | Default | Description                                                                                         |
+|-------------------------------|----------|---------|-----------------------------------------------------------------------------------------------------|
+| `infrastructure_repositories` | yes      | -       | Map of key to `project`, `subject_prefix` and the exact `apply_subject`; keys prefix role names     |
+| `projects`                    | yes      | -       | `aws/iac-backend`'s `projects` output                                                               |
+| `inventory_bucket_arn`        | yes      | -       | `aws/iac-backend`'s `inventory_bucket_arn` output                                                   |
+| `org_state_bucket_arn`        | yes      | -       | `aws/iac-backend`'s `org_state_bucket_arn` output                                                   |
+| `workload_role_arns`          | no       | `{}`    | Per infrastructure repository, the workload-account roles its `plan` and `apply` roles may assume   |
+| `app_repositories`            | no       | `{}`    | Map of key to `subject_prefix`, `environments` and `inventory_object_key` (`<project>/<root>.json`) |
+
+The roles' trusts depend only on `infrastructure_repositories` and `app_repositories`, so
+`aws/iac-backend` can take the role ARNs for its key policies, and workload roles can trust
+them, without a dependency cycle.
+
+| Output                       | Description                                  |
+|------------------------------|----------------------------------------------|
+| `oidc_provider_arn`          | GitHub OIDC provider ARN                     |
+| `plan_role_arns`             | Plan role ARN per infrastructure repository  |
+| `apply_role_arns`            | Apply role ARN per infrastructure repository |
+| `inventory_reader_role_arns` | Reader role ARN per app repository           |
+
+---
+
+### aws/org-guardrails
+
+Applied with the organisation's management account: an organization trail (multi-Region,
+management events read and write, S3 data events on the `iac` buckets' objects) delivering
+to a log bucket `organization-trail-<management account id>` (versioned, SSE-S3, logs
+expire after 365 days); an SCP on the root denying `organizations:LeaveOrganization`; an
+SCP on the `iac` account denying deletion or un-versioning of the given buckets, deletion of
+their object versions, disabling or deleting KMS keys and changing or stopping trails; and an
+IAM Identity Center permission set `iac-read` (`ViewOnlyAccess` plus named reads, explicitly
+denied parameter values, decrypts and the buckets' objects). The module refuses an
+organisation whose feature set is not `ALL`. It assigns the permission set to no one.
+
+```hcl
+module "org_guardrails" {
+  source = "git::https://github.com/marcortola/terraform-modules.git//modules/aws/org-guardrails?ref=v1.15.0"
+
+  providers = {
+    aws = aws.management
+  }
+
+  iac_account_id  = var.iac_account_id
+  iac_bucket_arns = module.iac_backend.guarded_bucket_arns
+}
+```
+
+| Variable                   | Required | Default    | Description                                      |
+|----------------------------|----------|------------|--------------------------------------------------|
+| `iac_account_id`           | yes      | -          | ID of the `iac` member account                   |
+| `iac_bucket_arns`          | yes      | -          | `aws/iac-backend`'s `guarded_bucket_arns` output |
+| `read_permission_set_name` | no       | `iac-read` | Name of the read-only permission set             |
+
+| Output                     | Description                            |
+|----------------------------|----------------------------------------|
+| `trail_arn`                | Organization trail ARN                 |
+| `trail_bucket_name`        | Trail log bucket name                  |
+| `iac_guardrails_policy_id` | ID of the SCP on the `iac` account     |
+| `deny_leave_policy_id`     | ID of the SCP on the organisation root |
+| `read_permission_set_arn`  | ARN of the read-only permission set    |
 
 ---
 
