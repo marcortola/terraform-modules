@@ -51,9 +51,10 @@ resource "hcloud_server" "server" {
 
   lifecycle {
     prevent_destroy = true
-    # user_data, ssh_keys and public_net are set only at creation. The Hetzner API returns
-    # neither ssh_keys nor public_net, so an imported server would otherwise plan a
-    # replacement (ssh_keys) or an update that powers it off and on (public_net).
+    # user_data, ssh_keys and public_net are set only at creation. The Hetzner API does not
+    # return ssh_keys and the provider does not read public_net back into state, so an
+    # imported server would otherwise plan a replacement (ssh_keys) or an update that
+    # powers it off and on (public_net).
     ignore_changes = [
       user_data,
       ssh_keys,

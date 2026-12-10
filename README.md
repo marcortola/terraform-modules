@@ -325,11 +325,10 @@ module "database" {
   Hetzner `ssh_keys` entry (root's key; root cannot log in) and as `kamal`'s cloud-init key.
   `ssh_keys` is in `ignore_changes` (v1.15.0 or later) because the Hetzner API does not
   return it, so an imported server would otherwise plan a replacement. Changing the key no
-  longer touches existing servers: rotate `kamal`'s key on them by hand, or recreate a
-  stateless server with `tofu apply -replace`
-- `public_net` (IPv4 on, IPv6 off) is in `ignore_changes` (v1.15.0 or later): the Hetzner
-  API does not return it, so an imported server would otherwise plan an in-place update
-  that powers the server off and on
+  longer touches existing servers: rotate `kamal`'s key on them by hand
+- `public_net` (IPv4 on, IPv6 off) is in `ignore_changes` (v1.15.0 or later): the hcloud
+  provider does not read it back into state, so an imported server would otherwise plan
+  an in-place update that powers the server off and on
 
 ---
 
@@ -439,10 +438,10 @@ module "worker" {
   `ssh_keys` is in `ignore_changes` (v1.15.0 or later) because the Hetzner API does not
   return it, so an imported server would otherwise plan a replacement. Changing the key no
   longer touches existing servers: rotate `kamal`'s key on them by hand, or recreate a
-  stateless server with `tofu apply -replace`
-- `public_net` (IPv4 on, IPv6 off) is in `ignore_changes` (v1.15.0 or later): the Hetzner
-  API does not return it, so an imported server would otherwise plan an in-place update
-  that powers the server off and on
+  stateless server with `tofu apply -replace` (with `prevent_destroy = false`)
+- `public_net` (IPv4 on, IPv6 off) is in `ignore_changes` (v1.15.0 or later): the hcloud
+  provider does not read it back into state, so an imported server would otherwise plan
+  an in-place update that powers the server off and on
 
 ---
 
