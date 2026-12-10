@@ -21,7 +21,8 @@ Docs checked on 2026-12-10 are listed under [Sources](#sources).
 ## Requirements
 
 - OpenTofu 1.10.0 or later: native S3 locking (`use_lockfile`) arrived in v1.10.0. The
-  modules declare `required_version = ">= 1.10.0"`; CI uses the latest stable release.
+  modules declare `required_version = ">= 1.10.0"`; this repository's CI and the workflows
+  below pin OpenTofu 1.13.11 (`tofu_version`).
 - Every resource lives in `eu-central-1`; the examples use it.
 - IAM Identity Center in the management account, in `eu-central-1`, with an `iac-admin`
   permission set (`AdministratorAccess`) that every org-root apply runs under (below).
@@ -233,7 +234,10 @@ primary method.
    ```
 
    Then save the state once under the new method: `tofu init -migrate-state` when the state
-   moves into this backend, otherwise an apply.
+   moves into this backend, otherwise `tofu apply` (the apply workflow runs it). An apply
+   with no pending changes still writes the state, because OpenTofu saves a state it read
+   through a fallback method even when nothing else changed ("Step 6: Run `tofu apply`" in
+   the state encryption docs; `PersistState` in OpenTofu's `internal/states/remote/state.go`).
 
 2. Check the stored object is ciphertext, with an `iac-admin` session. Only `true` or
    `false` is printed:
@@ -243,7 +247,8 @@ primary method.
      jq 'has("encrypted_data") and (has("resources") | not)'
    ```
 
-   `false` means the state was not saved under the new method; save it before going on.
+   `false` means the state was not saved under the new method: run `tofu apply` with the
+   fallback still configured and check again before going on.
 
 3. Remove the `unencrypted` method and both `fallback` blocks, and set `enforced = true` on
    `state` and `plan`.
@@ -436,6 +441,8 @@ Checked on 2026-12-10.
   <https://opentofu.org/docs/language/settings/backends/s3/>
 - OpenTofu state encryption, `aws_kms` key provider, `fallback` and `unencrypted`:
   <https://opentofu.org/docs/language/state/encryption/>
+- OpenTofu source, a state read through a fallback is saved on the next persist:
+  <https://github.com/opentofu/opentofu/blob/main/internal/states/remote/state.go>
 - OpenTofu v1.10.0 release notes (native S3 locking):
   <https://github.com/opentofu/opentofu/releases/tag/v1.10.0>
 - OpenTofu `tofu test` and mock providers: <https://opentofu.org/docs/cli/commands/test/>
