@@ -716,9 +716,9 @@ module "iac_backend" {
 | `admin_role_name_pattern` | no       | `aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_iac-admin_*` | Role name pattern of the admin permission set's roles             |
 
 Project names are 1-42 lower-case letters, digits and hyphens, so the bucket name stays
-within 63 characters. If IAM Identity Center runs in `us-east-1`, its role paths have no
-region segment: set `admin_role_name_pattern` to
-`aws-reserved/sso.amazonaws.com/AWSReservedSSO_iac-admin_*`.
+within 63 characters. `admin_role_name_pattern` needs the region segment of the role path,
+which IAM Identity Center adds in every region but `us-east-1`; the setup enables it in
+`eu-central-1`.
 
 | Output                  | Description                                                             |
 |-------------------------|-------------------------------------------------------------------------|

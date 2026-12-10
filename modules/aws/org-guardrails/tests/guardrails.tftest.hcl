@@ -242,6 +242,20 @@ run "refuses_organisation_without_all_features" {
   expect_failures = [data.aws_organizations_organization.this]
 }
 
+run "refuses_region_without_identity_center" {
+  command = plan
+
+  override_data {
+    target = data.aws_ssoadmin_instances.this
+    values = {
+      arns               = []
+      identity_store_ids = []
+    }
+  }
+
+  expect_failures = [data.aws_ssoadmin_instances.this]
+}
+
 run "rejects_wildcard_bucket_arn" {
   command = plan
 

@@ -12,7 +12,16 @@ data "aws_organizations_organization" "this" {
   }
 }
 
-data "aws_ssoadmin_instances" "this" {}
+# Identity Center is regional: this lists only the provider region's instance, and
+# docs/state-backend.md enables it in eu-central-1 with every other resource.
+data "aws_ssoadmin_instances" "this" {
+  lifecycle {
+    postcondition {
+      condition     = length(self.arns) == 1
+      error_message = "IAM Identity Center must be enabled in the provider's region, eu-central-1 (docs/state-backend.md): the iac-read permission set is created in that instance."
+    }
+  }
+}
 
 locals {
   account_id        = data.aws_caller_identity.current.account_id

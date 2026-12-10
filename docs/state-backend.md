@@ -23,8 +23,8 @@ Docs checked on 2026-12-10 are listed under [Sources](#sources).
 - OpenTofu 1.10.0 or later: native S3 locking (`use_lockfile`) arrived in v1.10.0. The
   modules declare `required_version = ">= 1.10.0"`; CI uses the latest stable release.
 - Every resource lives in `eu-central-1`; the examples use it.
-- IAM Identity Center in the management account, with an `iac-admin` permission set
-  (`AdministratorAccess`) that every org-root apply runs under (below).
+- IAM Identity Center in the management account, in `eu-central-1`, with an `iac-admin`
+  permission set (`AdministratorAccess`) that every org-root apply runs under (below).
 
 ## Names
 
@@ -45,11 +45,13 @@ records each read with its principal.
 The administrator does these in the console before the org root's first apply; the trail
 and SCPs fail to create without them.
 
-1. In the management account, enable IAM Identity Center and require MFA at every sign-in.
+1. In the management account, enable IAM Identity Center in `eu-central-1` and require MFA
+   at every sign-in. `aws/org-guardrails` creates `iac-read` in the instance of its
+   provider's region and refuses a region without one.
 2. Create the permission set `iac-admin` with `AdministratorAccess` and assign it to the
-   administrator in the management and `iac` accounts. The modules take its role name pattern
-   as `admin_role_name_pattern`; if Identity Center runs in `us-east-1`, its role paths have
-   no region segment, so set the pattern accordingly.
+   administrator in the management and `iac` accounts. Its roles are
+   `aws-reserved/sso.amazonaws.com/eu-central-1/AWSReservedSSO_iac-admin_<suffix>`; the
+   default `admin_role_name_pattern` of `aws/iac-backend` matches them.
 3. Create the member accounts, `iac` among them.
 4. In AWS Organizations, enable trusted access for CloudTrail and enable the service control
    policy type on the root. The organisation's feature set must be `ALL`; `aws/org-guardrails`
