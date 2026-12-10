@@ -82,7 +82,8 @@ inferred from the docs; the first bucket added confirms it (the check below).
 On the API path, Marc runs it once per new bucket, with an API token holding
 `Account API Tokens Write` that he creates for the purpose (a 7-day expiry is enough) and
 keeps in 1Password. The token reaches `curl` through `op run` and a config on standard input,
-never an argument; `<read token id>` is the read token's Access Key ID. In a scratch directory outside any repository:
+never an argument; `<read token id>` is the read token's Access Key ID. In a
+scratch directory outside any repository:
 
 ```sh
 # cf-tokens.env holds one line:
