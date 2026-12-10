@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Stub of `op --account <a> run --env-file <file> -- <command>...`: logs its arguments and the
+# env file, sets every variable the file names to "$STUB_SECRET-<name>", and runs the command
+# without masking, so a test sees any value the script itself prints.
+set -euo pipefail
+printf '%s\n' "$*" >>"$STUB_LOG/op.argv"
+[[ $1 == --account && $3 == run && $4 == --env-file && $6 == -- ]] || {
+  echo "op stub: unexpected arguments" >&2
+  exit 64
+}
+cat "$5" >>"$STUB_LOG/op.env"
+while IFS='=' read -r name _; do
+  [[ -n $name ]] && export "$name=$STUB_SECRET-$name"
+done <"$5"
+shift 6
+exec "$@"

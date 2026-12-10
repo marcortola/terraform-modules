@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Stub of tofu: logs its arguments and what GH_CONFIG_DIR holds, and fakes the effects
+# tofu-local relies on (init's backend cache, plan's saved file and exit status).
+set -euo pipefail
+printf '%s\n' "$*" >>"$STUB_LOG/tofu.argv"
+entries=$({ find "${GH_CONFIG_DIR:-/nonexistent}" -mindepth 1 2>/dev/null || true; } | wc -l)
+printf 'gh_config_dir=%s entries=%s\n' "${GH_CONFIG_DIR:-unset}" "$entries" >>"$STUB_LOG/tofu.env"
+case $1 in
+  init)
+    mkdir -p .terraform
+    printf '%s\n' '{"version":3,"backend":{"type":"s3","config":{"bucket":"demo-tfstate","key":"server/terraform.tfstate","use_lockfile":true,"endpoints":{"s3":"https://0123.eu.r2.cloudflarestorage.com"}}}}' \
+      >.terraform/terraform.tfstate
+    ;;
+  plan)
+    for arg in "$@"; do
+      if [[ $arg == -out=* ]]; then
+        : >"${arg#-out=}"
+      fi
+    done
+    exit "${STUB_PLAN_RC:-0}"
+    ;;
+esac

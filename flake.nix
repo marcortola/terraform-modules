@@ -10,6 +10,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
       tools = with pkgs; [
         git
+        jq
         nil
         nixfmt
         opentofu
@@ -20,6 +21,7 @@
       ];
       requiredTools = [
         "git"
+        "jq"
         "nil"
         "nixfmt"
         "shellcheck"
@@ -28,22 +30,50 @@
         "tofu"
         "tofu-ls"
       ];
+
+      # tofu and op come from the caller's PATH: tofu is the infrastructure repository's own
+      # pinned OpenTofu, and op the 1Password CLI wired to the desktop app.
+      tofu-local = pkgs.writeShellApplication {
+        name = "tofu-local";
+        runtimeInputs = with pkgs; [
+          coreutils
+          curl
+          git
+          gnused
+          gnugrep
+          jq
+        ];
+        text = builtins.readFile ./scripts/tofu-local;
+      };
     in
     {
       devShells.${system}.default = pkgs.mkShell {
         packages = tools;
       };
 
-      checks.${system}.dev-shell-tools =
-        pkgs.runCommand "dev-shell-tools"
-          {
-            nativeBuildInputs = tools;
-          }
-          ''
-            for tool in ${pkgs.lib.escapeShellArgs requiredTools}; do
-              command -v "$tool" >/dev/null
-            done
-            touch "$out"
-          '';
+      packages.${system}.tofu-local = tofu-local;
+
+      apps.${system}.tofu-local = {
+        type = "app";
+        program = "${tofu-local}/bin/tofu-local";
+        meta.description = "Run tofu plan or apply in a root with credentials from 1Password";
+      };
+
+      checks.${system} = {
+        # Builds the app, which runs shellcheck on the script.
+        inherit tofu-local;
+
+        dev-shell-tools =
+          pkgs.runCommand "dev-shell-tools"
+            {
+              nativeBuildInputs = tools;
+            }
+            ''
+              for tool in ${pkgs.lib.escapeShellArgs requiredTools}; do
+                command -v "$tool" >/dev/null
+              done
+              touch "$out"
+            '';
+      };
     };
 }

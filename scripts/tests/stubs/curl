@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stub of curl: logs its arguments and its stdin, and answers the lock object HEAD with
+# STUB_LOCK_STATUS (404, no lock, by default).
+set -euo pipefail
+printf '%s\n' "$*" >>"$STUB_LOG/curl.argv"
+cat >>"$STUB_LOG/curl.stdin"
+printf '%s' "${STUB_LOCK_STATUS:-404}"
