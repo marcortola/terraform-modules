@@ -12,9 +12,6 @@ updates:
   # Every module targets OpenTofu; the opentofu ecosystem raises their provider updates.
   - package-ecosystem: opentofu
     directories:
-      - /modules/aws/github-oidc
-      - /modules/aws/iac-backend
-      - /modules/aws/org-guardrails
       - /modules/cloudflare/auth
       - /modules/cloudflare/dns
       - /modules/cloudflare/redirect
@@ -23,6 +20,7 @@ updates:
       - /modules/hetzner/object-storage
       - /modules/hetzner/server-stateful
       - /modules/hetzner/server-stateless
+      - /examples/r2-root
     schedule:
       interval: semiannually
     commit-message:

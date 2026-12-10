@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Stub of tofu: logs its arguments, what GH_CONFIG_DIR holds, whether GH_PATH names a file and
+# which inherited variables are set (never their values), and fakes the effects tofu-local
+# relies on (init's backend cache, plan's saved file and exit status, state pull and push).
+set -euo pipefail
+printf '%s\n' "$*" >>"$STUB_LOG/tofu.argv"
+entries=$({ find "${GH_CONFIG_DIR:-/nonexistent}" -mindepth 1 2>/dev/null || true; } | wc -l)
+gh_path="unset"
+if [[ -n ${GH_PATH:-} ]]; then
+  gh_path=present
+  [[ -e $GH_PATH ]] || gh_path=missing
+fi
+printf 'gh_config_dir=%s entries=%s gh_path=%s tf_workspace=%s hcloud_token=%s tf_var_x=%s tf_encryption=%s github_base_url=%s\n' \
+  "${GH_CONFIG_DIR:-unset}" "$entries" "$gh_path" "${TF_WORKSPACE+set}" "${HCLOUD_TOKEN+set}" \
+  "${TF_VAR_x+set}" "${TF_ENCRYPTION+set}" "${GITHUB_BASE_URL+set}" \
+  >>"$STUB_LOG/tofu.env"
+if [[ $1 == -chdir=* ]]; then
+  cd "${1#-chdir=}"
+  shift
+fi
+case $1 in
+  init)
+    mkdir -p .terraform
+    printf '%s\n' '{"version":3,"backend":{"type":"s3","config":{"bucket":"demo-tfstate","key":"server/terraform.tfstate","use_lockfile":true,"endpoints":{"s3":"https://0123.eu.r2.cloudflarestorage.com"}}}}' \
+      >.terraform/terraform.tfstate
+    ;;
+  plan)
+    for arg in "$@"; do
+      if [[ $arg == -out=* ]]; then
+        : >"${arg#-out=}"
+      fi
+    done
+    exit "${STUB_PLAN_RC:-0}"
+    ;;
+  state)
+    case $2 in
+      # Prints the state the reader root's terraform.tfstate links to, as tofu state pull
+      # prints it decrypted, or fails with STUB_PULL_RC.
+      pull)
+        [[ ${STUB_PULL_RC:-0} -eq 0 ]] || exit "$STUB_PULL_RC"
+        cat terraform.tfstate
+        ;;
+      push) cat >>"$STUB_LOG/pushed" ;;
+    esac
+    ;;
+esac

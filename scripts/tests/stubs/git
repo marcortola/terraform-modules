@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Logs git's arguments, then runs the real git against the test's local repositories.
+set -euo pipefail
+printf '%s\n' "$*" >>"$STUB_LOG/git.argv"
+exec "$STUB_REAL_GIT" "$@"

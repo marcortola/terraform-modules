@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# Run OpenTofu in an infrastructure root with credentials from 1Password.
+#
+#   tofu-local plan <root dir>
+#   tofu-local apply <root dir>
+#   tofu-local push-errored <root dir>
+#   tofu-local unlock <root dir> <lock id>
+#
+# The credentials come from the committed .tofu-local.env at the top of the root's Git
+# checkout: the 1Password account, then a [plan] block and an [apply] block, each mapping
+# environment variable names to op:// references (docs/state-backend.md, "tofu-local").
+# `op run` resolves them into the environment of this script's inner half, which runs tofu;
+# no value ever reaches an argument, a file or this script's output, and op masks any value
+# a child prints.
+#
+#   plan          the [plan] block (read-only credentials); tofu plan -lock=false. Prints
+#                 "apply in progress" and exits 3 instead when the root's lock object exists.
+#   apply         the [apply] block; only on a clean checkout whose HEAD is the fetched
+#                 default branch. Saves a plan, shows it, and applies that plan file only
+#                 after "yes". A plan without changes is applied on "yes" too, which only
+#                 rewrites the state; anything else exits 0 with nothing applied.
+#   push-errored  the [apply] block; after "yes", reads the root's errored.tfstate through the
+#                 root's encryption, pushes it as the root's state, then deletes it.
+#   unlock        the [apply] block; tofu force-unlock <lock id> after "yes".
+#
+# apply, push-errored and unlock take "yes" from a terminal only; piped input is refused.
+#
+# Exit status: 0 done, 1 refused or failed, 2 usage, 3 apply in progress.
+set -euo pipefail
+
+prog=tofu-local
+
+die() {
+  echo "$prog: $*" >&2
+  exit 1
+}
+
+usage() {
+  echo "usage: $prog plan|apply|push-errored <root dir>" >&2
+  echo "       $prog unlock <root dir> <lock id>" >&2
+  exit 2
+}
+
+# Tracing would print every expanded command line; refuse it so no one extends this script
+# into leaking a value.
+case $- in
+  *x*)
+    echo "$prog: refusing to run with xtrace on" >&2
+    exit 1
+    ;;
+esac
+
+# --- Inner half: runs under `op run`, with one block's variables in its environment. ---
+
+record() {
+  printf '%s\n' "$1" >"$TOFU_LOCAL_STATUS"
+}
+
+# The integrations/github provider falls back to `gh auth token` without GITHUB_TOKEN; the
+# outer half points GH_PATH at a missing file and GH_CONFIG_DIR at an empty directory and
+# unsets inherited tokens, and this refuses a root that would need the fallback. Any registry
+# host counts, so a lock file Terraform wrote is caught too.
+require_github_token() {
+  if [[ -f .terraform.lock.hcl ]] &&
+    grep -Eq '^provider "[^"/]+/integrations/github"' .terraform.lock.hcl &&
+    [[ -z ${GITHUB_TOKEN:-} ]]; then
+    die "this root uses the integrations/github provider and the block maps no GITHUB_TOKEN"
+  fi
+}
+
+require_default_workspace() {
+  if [[ -f .terraform/environment && $(<.terraform/environment) != default ]]; then
+    die "only the default workspace is supported"
+  fi
+}
+
+# Prints 0 when the lock object is absent, 1 when present, 2 when it could not be checked.
+# Reads the backend settings tofu init cached in .terraform/terraform.tfstate (no state
+# data) and sends a signed HEAD for <key>.tflock with the block's own S3 credentials, which
+# curl reads from stdin, never from its arguments.
+lock_state() {
+  local backend endpoint bucket key code
+  backend=.terraform/terraform.tfstate
+  if [[ ! -f $backend ]] ||
+    [[ $(jq -r '.backend.type // ""' "$backend") != s3 ]] ||
+    [[ $(jq -r '.backend.config.use_lockfile // false' "$backend") != true ]]; then
+    echo 2
+    return
+  fi
+  endpoint=$(jq -r '.backend.config.endpoints.s3 // ""' "$backend")
+  bucket=$(jq -r '.backend.config.bucket // ""' "$backend")
+  key=$(jq -r '.backend.config.key // ""' "$backend")
+  if [[ ! $endpoint =~ ^https?://[A-Za-z0-9.:-]+/?$ ||
+    ! $bucket =~ ^[a-z0-9][a-z0-9.-]*$ ||
+    ! $key =~ ^[A-Za-z0-9._/-]+$ ||
+    -z ${AWS_ACCESS_KEY_ID:-} || -z ${AWS_SECRET_ACCESS_KEY:-} ]]; then
+    echo 2
+    return
+  fi
+  code=$(printf 'user = "%s:%s"\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" |
+    curl --config - --aws-sigv4 aws:amz:auto:s3 --silent --head --max-time 30 \
+      --output /dev/null --write-out '%{http_code}' \
+      "${endpoint%/}/$bucket/$key.tflock") || code=000
+  case $code in
+    404) echo 0 ;;
+    200) echo 1 ;;
+    *) echo 2 ;;
+  esac
+}
+
+# Fills the empty directory $1 with a root whose default local state is the root $2's
+# errored.tfstate (a symlink, which keeps the path out of HCL) and whose encryption block is
+# docs/state-backend.md's, with the same key provider and method names, plus an unencrypted
+# fallback for a file written before the root was encrypted. tofu state push reads its input
+# unencrypted, so tofu state pull from this root is what decrypts the file.
+write_errored_reader() {
+  ln -s "$2/errored.tfstate" "$1/terraform.tfstate"
+  cat >"$1/main.tf" <<'HCL'
+terraform {
+  encryption {
+    key_provider "pbkdf2" "state" {
+      passphrase = var.state_passphrase
+    }
+
+    method "aes_gcm" "state" {
+      keys = key_provider.pbkdf2.state
+    }
+
+    method "unencrypted" "plaintext" {}
+
+    state {
+      method = method.aes_gcm.state
+      fallback {
+        method = method.unencrypted.plaintext
+      }
+    }
+  }
+}
+
+variable "state_passphrase" {
+  type      = string
+  sensitive = true
+}
+HCL
+}
+
+inner() {
+  local step=$1 root=$2
+  cd "$root"
+
+  # The lock file is the reviewed one: only plan, which runs on any branch, may record a
+  # provider the lock file lacks.
+  case $step in
+    plan) tofu init -input=false ;;
+    apply-saved) ;;
+    *) tofu init -input=false -lockfile=readonly ;;
+  esac
+  [[ $step == apply-saved ]] || require_default_workspace
+  require_github_token
+
+  case $step in
+    plan)
+      case $(lock_state) in
+        1)
+          record locked
+          return 0
+          ;;
+        2)
+          echo "$prog: warning: could not check for an apply in progress; planning anyway" >&2
+          ;;
+      esac
+      tofu plan -input=false -lock=false
+      record completed
+      ;;
+    plan-out)
+      local rc=0
+      tofu plan -input=false -detailed-exitcode -out="$3" || rc=$?
+      case $rc in
+        0) record no-changes ;;
+        2) record changes ;;
+        *) return "$rc" ;;
+      esac
+      ;;
+    apply-saved)
+      tofu apply -input=false "$3"
+      record completed
+      ;;
+    push-errored)
+      # $3 is an empty private directory. The plaintext state stays in this shell's memory
+      # and a pipe, never on disk, and nothing is pushed unless the pull succeeded.
+      local state
+      write_errored_reader "$3" "$root"
+      tofu -chdir="$3" init -input=false
+      state=$(tofu -chdir="$3" state pull)
+      [[ -n $state ]] || die "errored.tfstate holds no state"
+      printf '%s\n' "$state" | tofu state push -
+      rm -f errored.tfstate
+      record completed
+      ;;
+    unlock)
+      tofu force-unlock -force "$3"
+      record completed
+      ;;
+    *)
+      usage
+      ;;
+  esac
+}
+
+if [[ ${1:-} == --in-op ]]; then
+  shift
+  [[ $# -ge 2 && -n ${TOFU_LOCAL_STATUS:-} ]] || usage
+  inner "$@"
+  exit 0
+fi
+
+# --- Outer half: checks, the env block and op run. ---
+
+[[ $# -ge 2 ]] || usage
+mode=$1
+root_arg=$2
+lock_id=
+case $mode in
+  plan | apply | push-errored)
+    [[ $# -eq 2 ]] || usage
+    ;;
+  unlock)
+    [[ $# -eq 3 ]] || usage
+    lock_id=$3
+    [[ $lock_id =~ ^[A-Za-z0-9-]+$ ]] || die "lock id must be letters, digits and hyphens"
+    ;;
+  *)
+    usage
+    ;;
+esac
+
+for tool in git op tofu jq curl; do
+  command -v "$tool" >/dev/null || die "$tool is not on PATH"
+done
+
+[[ -d $root_arg ]] || die "$root_arg is not a directory"
+root=$(cd "$root_arg" && pwd -P)
+shopt -s nullglob
+tf_files=("$root"/*.tf)
+shopt -u nullglob
+[[ ${#tf_files[@]} -gt 0 ]] || die "$root holds no .tf file"
+top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) || die "$root is not in a Git checkout"
+
+block=apply
+[[ $mode == plan ]] && block=plan
+
+# Reads .tofu-local.env: comments and blank lines, `account=<sign-in address or ID>` before
+# any block, then `[plan]` and `[apply]` blocks of NAME=op://... lines (a reference with
+# spaces in double quotes). Any other line is refused by number, never echoed, since a
+# mistaken line could hold a value.
+env_file=$top/.tofu-local.env
+[[ -f $env_file ]] || die "$env_file not found"
+account=
+section=
+refs=()
+n=0
+# shellcheck disable=SC2016 # $ and backquote are literal characters the references may not hold.
+ref_re='^[A-Za-z_][A-Za-z0-9_]*=(op://[^[:space:]"'"'"'$`\\]+|"op://[^"$`\\]+")$'
+while IFS= read -r line || [[ -n $line ]]; do
+  n=$((n + 1))
+  line=${line%$'\r'}
+  if [[ $line =~ ^[[:space:]]*(#.*)?$ ]]; then
+    continue
+  elif [[ $line =~ ^\[(plan|apply)\]$ ]]; then
+    section=${BASH_REMATCH[1]}
+  elif [[ -z $section && $line =~ ^account=([A-Za-z0-9.:-]+)$ ]]; then
+    account=${BASH_REMATCH[1]}
+  elif [[ -n $section && $line =~ $ref_re ]]; then
+    [[ $section == "$block" ]] && refs+=("$line")
+  else
+    die "$env_file line $n is not a comment, account=, [plan], [apply] or NAME=op://... line"
+  fi
+done <"$env_file"
+[[ -n $account ]] || die "$env_file sets no account="
+[[ ${#refs[@]} -gt 0 ]] || die "$env_file has no [$block] references"
+
+confirm() {
+  local answer=
+  read -r -p "$1 Only 'yes' is accepted: " answer || true
+  [[ $answer == yes ]]
+}
+
+# The modes that ask for "yes" take it from a person: piped input is refused before any
+# credential is resolved.
+if [[ $mode != plan && ! -t 0 ]]; then
+  die "$mode needs a terminal to confirm"
+fi
+
+if [[ $mode == apply ]]; then
+  [[ ! -e $root/errored.tfstate ]] ||
+    die "$root/errored.tfstate exists: push it with '$prog push-errored' first"
+  # Untracked files count whatever status.showUntrackedFiles says, and so do ignored files
+  # tofu would load from the root (an ignored *.auto.tfvars, say), the provider and module
+  # cache in .terraform/ aside.
+  changes=$(git -C "$top" status --porcelain --untracked-files=all) ||
+    die "could not read the checkout's status"
+  [[ -z $changes ]] || die "the checkout has uncommitted changes"
+  ignored=$(git -C "$root" ls-files --others --ignored --exclude-standard -- \
+    '*.tf' '*.tf.json' '*.tofu' '*.tofu.json' '*.tfvars' '*.tfvars.json' \
+    ':(exclude,glob)**/.terraform/**') ||
+    die "could not list the root's ignored files"
+  [[ -z $ignored ]] || die "the root holds ignored configuration or variable files"
+  default_branch=$(git -C "$top" ls-remote --symref origin HEAD |
+    sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p')
+  [[ -n $default_branch ]] || die "could not read origin's default branch"
+  git -C "$top" fetch --quiet origin \
+    "+refs/heads/$default_branch:refs/remotes/origin/$default_branch"
+  head=$(git -C "$top" rev-parse HEAD)
+  remote=$(git -C "$top" rev-parse "refs/remotes/origin/$default_branch")
+  if [[ $head != "$remote" ]]; then
+    if git -C "$top" merge-base --is-ancestor "$head" "$remote"; then
+      die "HEAD is behind origin/$default_branch"
+    elif git -C "$top" merge-base --is-ancestor "$remote" "$head"; then
+      die "HEAD is ahead of origin/$default_branch"
+    else
+      die "HEAD has diverged from origin/$default_branch"
+    fi
+  fi
+fi
+
+if [[ $mode == push-errored ]]; then
+  [[ -f $root/errored.tfstate ]] || die "$root/errored.tfstate not found"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+printf '%s\n' "${refs[@]}" >"$work/refs.env"
+mkdir "$work/gh"
+export GH_CONFIG_DIR=$work/gh
+# The provider runs `$GH_PATH auth token`; a missing file fails that fallback, keyring
+# included, which an empty GH_CONFIG_DIR alone does not.
+export GH_PATH=$work/no-gh
+export TOFU_LOCAL_STATUS=$work/status
+export TF_INPUT=0
+# Only the env file supplies credentials and inputs, and nothing inherited selects another
+# workspace, data directory, encryption or API host, adds arguments, or turns on logging that
+# could record a value.
+unset TF_WORKSPACE TF_DATA_DIR TF_ENCRYPTION GH_TOKEN
+unset "${!TF_LOG@}" "${!TF_CLI_ARGS@}" "${!TF_VAR_@}" "${!AWS_@}" "${!HCLOUD_@}" \
+  "${!CLOUDFLARE_@}" "${!GITHUB_@}"
+
+self=$(readlink -f "${BASH_SOURCE[0]}")
+
+in_op() {
+  : >"$TOFU_LOCAL_STATUS"
+  op --account "$account" run --env-file "$work/refs.env" -- "$self" --in-op "$@"
+}
+
+status() {
+  cat "$TOFU_LOCAL_STATUS"
+}
+
+case $mode in
+  plan)
+    in_op plan "$root"
+    [[ $(status) == locked ]] && {
+      echo "apply in progress: the root's lock object exists; no plan was run"
+      exit 3
+    }
+    [[ $(status) == completed ]] || die "plan did not complete"
+    ;;
+  apply)
+    in_op plan-out "$root" "$work/tfplan"
+    case $(status) in
+      no-changes)
+        # Applying a plan without changes still rewrites the state: the step that encrypts a
+        # plaintext state (docs/state-backend.md, "Encrypting a plaintext state") needs it.
+        echo "No changes. Applying the plan anyway only rewrites the state."
+        confirm "Rewrite the state?" || {
+          echo "Nothing applied."
+          exit 0
+        }
+        ;;
+      changes)
+        confirm "Apply the plan above?" || die "not applied"
+        ;;
+      *) die "plan did not complete" ;;
+    esac
+    in_op apply-saved "$root" "$work/tfplan"
+    [[ $(status) == completed ]] || die "apply did not complete"
+    ;;
+  push-errored)
+    confirm "Push $root/errored.tfstate over the root's state?" || die "not pushed"
+    mkdir "$work/errored"
+    in_op push-errored "$root" "$work/errored"
+    [[ $(status) == completed ]] || die "push did not complete"
+    ;;
+  unlock)
+    confirm "Remove lock $lock_id? Only when no apply is running." || die "not unlocked"
+    in_op unlock "$root" "$lock_id"
+    [[ $(status) == completed ]] || die "unlock did not complete"
+    ;;
+esac
