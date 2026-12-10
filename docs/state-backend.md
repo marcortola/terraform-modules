@@ -12,7 +12,7 @@ Actions variables ([Deploy variables](#deploy-variables)).
 is checked by CI the way an infrastructure repository's CI checks its roots
 (`tofu fmt -check -recursive`, then `tofu init -backend=false -lockfile=readonly -input=false`,
 `tofu validate` and `tofu test`). Names use placeholders: `<project>`, `<root>`, `<account>`
-(the Cloudflare account's name, `personal` or `virality`), `<account id>` (its ID),
+(the Cloudflare account's name, `marcortola` or `viralitymedia`), `<account id>` (its ID),
 `<owner>/<repo>`.
 
 Docs checked on 2026-12-10 are listed under [Sources](#sources).
