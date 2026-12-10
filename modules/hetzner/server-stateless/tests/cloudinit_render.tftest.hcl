@@ -210,7 +210,7 @@ run "extra_keys_one_key_renders_after_ssh_key_resource_key" {
 run "extra_keys_two_keys_render_in_list_order" {
   command = plan
 
-  # The keys reach cloud-init only: changing ssh_keys would replace the server.
+  # The keys reach cloud-init only, never the server's ssh_keys.
   assert {
     condition     = toset(hcloud_server.server[0].ssh_keys) == toset(["1"])
     error_message = "additional_ssh_authorized_keys must never reach the server's ssh_keys."
