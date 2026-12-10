@@ -12,9 +12,6 @@ updates:
   # Every module targets OpenTofu; the opentofu ecosystem raises their provider updates.
   - package-ecosystem: opentofu
     directories:
-      - /modules/aws/github-oidc
-      - /modules/aws/iac-backend
-      - /modules/aws/org-guardrails
       - /modules/cloudflare/auth
       - /modules/cloudflare/dns
       - /modules/cloudflare/redirect

@@ -33,9 +33,6 @@ jobs:
           - cloudflare/dns
           - cloudflare/auth
           - cloudflare/redirect
-          - aws/iac-backend
-          - aws/github-oidc
-          - aws/org-guardrails
     steps:
       - name: Checkout
         uses: actions/checkout@v7

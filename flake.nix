@@ -9,7 +9,6 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       tools = with pkgs; [
-        awscli2
         git
         nil
         nixfmt
@@ -20,7 +19,6 @@
         tofu-ls
       ];
       requiredTools = [
-        "aws"
         "git"
         "nil"
         "nixfmt"
