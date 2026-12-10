@@ -5,6 +5,9 @@
 *.tfvars.json
 .terraform/
 .terraform.lock.hcl
+
+# The documented root commits its lock file, as every infrastructure root does.
+!examples/r2-root/.terraform.lock.hcl
 crash.log
 crash.*.log
 override.tf

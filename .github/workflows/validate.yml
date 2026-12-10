@@ -119,7 +119,7 @@ jobs:
         run: tofu fmt -check -recursive
 
       - name: Init
-        run: tofu init -backend=false
+        run: tofu init -backend=false -lockfile=readonly -input=false
         working-directory: examples/r2-root
 
       - name: Validate
