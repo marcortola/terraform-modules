@@ -41,6 +41,26 @@ So the account-wide write permission sits with that one root, which only Marc ap
 project root keeps a write token limited to its own state bucket: a leaked project write token
 can alter or delete one bucket's state, and reads it only as ciphertext.
 
+**The `r2` root's code.**
+
+- Its state is the key `r2.tfstate` in its own account's `<project>-tfstate` bucket, like any
+  other root's.
+- Its provider reads the token from `TF_VAR_cloudflare_r2_token`, not `CLOUDFLARE_API_TOKEN`: the
+  repository's one `.tofu-local.env` also serves roots whose `CLOUDFLARE_API_TOKEN` is a
+  project-scoped token, and the provider prefers its `api_token` argument to that variable
+  (`internal/provider.go`, [Sources](#sources)). The
+  `[plan]` block maps the "Admin Read only" Token value to it, the `[apply]` block the "Admin
+  Read & Write" one.
+- The buckets are one `cloudflare_r2_bucket` resource with `for_each` over a set of names, each
+  with `jurisdiction = "eu"` and `lifecycle { prevent_destroy = true }`. A bucket dropped from the
+  set is an instance the plan would destroy, so `prevent_destroy` refuses it; one resource block
+  per bucket would take the lifecycle with the block when it is deleted.
+- It is OpenTofu only, so it stays out of what Terraform tooling discovers. In a repository that
+  still has Terraform roots, the Terraform CI job that finds roots by `backend.tf` excludes the r2
+  root's path (marcortola-infrastructure: `-not -path 'terraform/services/r2/*'`), and ci-deploy's
+  `tofu-check` checks the root instead; Dependabot lists its directory under
+  `package-ecosystem: opentofu`, not `terraform`.
+
 **One read token and one passphrase per Cloudflare account.** The readers, the agent's plans and
 the weekly drift check, are the same for every project, so each Cloudflare account has one
 "Admin Read only" token and one passphrase: two of each in all. The bucket permission is what the
@@ -57,7 +77,8 @@ granted.
 R2 tokens are created under R2 object storage > Account Details > API Tokens > Manage > Create
 Account API token. Save the Token value, Access Key ID and Secret Access Key to a new 1Password
 item at once; the secret is not shown again. The `r2` root's provider takes the Token value
-(`CLOUDFLARE_API_TOKEN`) and its backend the key pair; a project root's backend takes the pair.
+(`TF_VAR_cloudflare_r2_token`, below) and its backend the key pair; a project root's backend takes
+the pair.
 
 ## New Cloudflare account (Marc, once per account)
 
@@ -70,6 +91,10 @@ item at once; the secret is not shown again. The `r2` root's provider takes the 
 3. **Passphrase.** A generated 1Password password of 32 characters or more (pbkdf2 requires at
    least 16), in its own item (`<account> state passphrase`); every project in the account reuses
    it. Losing it loses the state of every root in the account: there is no other copy of the key.
+4. **First apply.** Once the root's `.tofu-local.env` names these items, write the expected counts
+   down (the one bucket to import, every other to add, `0 to change, 0 to destroy`), run
+   `tofu-local plan` and compare: stop on any other count, and apply only on a match. A plan after
+   the apply reads `No changes.`
 
 ## New project
 
@@ -87,10 +112,14 @@ item at once; the secret is not shown again. The `r2` root's provider takes the 
 ## Backend block
 
 ```hcl
+# State lives in <account>'s R2 bucket <project>-tfstate, encrypted with the account's state
+# passphrase. tofu-local fills AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY with an R2 key pair
+# (the account's read pair to plan, the read-write pair the [apply] block names to apply) and
+# TF_VAR_state_passphrase from .tofu-local.env; never put a credential here.
 terraform {
   backend "s3" {
     bucket = "<project>-tfstate"
-    key    = "<root>/terraform.tfstate"
+    key    = "<root>.tfstate"
     region = "auto"
     endpoints = {
       s3 = "https://<account id>.eu.r2.cloudflarestorage.com"
@@ -106,8 +135,14 @@ terraform {
 }
 ```
 
+- `key`: flat, `<root>.tfstate` (`shared.tfstate`, `web-prod.tfstate`, `r2.tfstate`), no folders:
+  the lock is `<root>.tfstate.tflock` beside it.
 - `endpoints.s3`: a bucket created in a jurisdiction is reachable only through that
   jurisdiction's endpoint; for the EU it is `https://<account id>.eu.r2.cloudflarestorage.com`.
+  Any other S3 tool (the aws CLI, a check script) must use the endpoint the backend block names:
+  the global endpoint answers `NoSuchBucket` for an EU bucket (observed on 2026-12-11). Listing is
+  per jurisdiction too, so a default-jurisdiction call does not list an EU bucket (R2 API, list
+  buckets, [Sources](#sources)).
 - `region = "auto"`: R2's region for the S3 API (`us-east-1` and an empty value alias to it).
 - `use_lockfile`: OpenTofu writes `<key>.tflock` next to the state with a conditional
   `PutObject` (`If-None-Match: *`), which R2 evaluates atomically, so two applies cannot hold the
@@ -124,7 +159,8 @@ The backend reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from the envir
 `tofu-local` fills from the block it runs with; those two variables hold the R2 key pair. R2 has
 no object versioning
 (`PutBucketVersioning` is not implemented), so the bucket keeps no state history: a state lost
-to a bad apply is rebuilt with `import` blocks.
+to a bad apply is rebuilt with `import` blocks. The IDs of what a root once imported stay in git
+history ([Deploy variables](#deploy-variables)); a resource the root created never had a block.
 
 ## State encryption
 
@@ -180,8 +216,10 @@ variables {
 ```
 
 A test that mocks a provider cannot plan `import` blocks against it: OpenTofu 1.13.11 crashes
-with "Importing is not supported in testing context", so the import list is a variable the tests
-set to `[]` ([Deploy variables](#deploy-variables)).
+with "Importing is not supported in testing context", so a root that imports gates its `import`
+blocks with a variable the tests set to `[]`, or to `false` for a bool
+([Deploy variables](#deploy-variables)). Each concern has its own `tests/*.tftest.hcl`, with its
+own `mock_provider` blocks and `variables`: OpenTofu cannot share mock blocks between files.
 
 ### Encrypting a plaintext state
 
@@ -310,17 +348,17 @@ provider "github" {
 }
 
 locals {
-  # `ssh-keyscan -p 937 -t ed25519 <address>` from a trusted network after first boot,
-  # checked against the server's console.
+  # `ssh-keyscan -p 937 <address>` from a trusted network after first boot, checked against
+  # the server's console: one entry per key type the server offers.
   host_public_keys = {
-    "192.0.2.10" = "ssh-ed25519 AAAA..."
+    "192.0.2.10" = ["ssh-ed25519 AAAA...", "ssh-rsa AAAA..."]
   }
 
   deploy_variables = {
     WEB_SERVER_IPS = join(",", module.web.server_ips)
-    KNOWN_HOSTS = join("\n", [
-      for ip in module.web.server_ips : "[${ip}]:937 ${lookup(local.host_public_keys, ip, "")}"
-    ])
+    KNOWN_HOSTS = join("\n", flatten([
+      for ip in module.web.server_ips : [for key in lookup(local.host_public_keys, ip, []) : "[${ip}]:937 ${key}"]
+    ]))
   }
 }
 
@@ -334,8 +372,8 @@ resource "github_actions_environment_variable" "deploy" {
 
   lifecycle {
     precondition {
-      condition     = alltrue([for ip in module.web.server_ips : contains(keys(local.host_public_keys), ip)])
-      error_message = "Every address needs its host public key in local.host_public_keys."
+      condition     = alltrue([for ip in module.web.server_ips : length(lookup(local.host_public_keys, ip, [])) > 0])
+      error_message = "Every address needs its host public keys in local.host_public_keys."
     }
   }
 }
@@ -343,13 +381,14 @@ resource "github_actions_environment_variable" "deploy" {
 
 - **Lists** are joined with `,`, as ci-deploy wrote them before; ci-deploy's host reader accepts
   commas and whitespace.
-- **`KNOWN_HOSTS`** is built from a committed map of host public keys, one `[address]:port key`
-  line per host, never from a scan at plan time. The `precondition` fails the plan when a server
-  has no key in the map, so a new server cannot ship a `KNOWN_HOSTS` that refuses it.
+- **`KNOWN_HOSTS`** is built from a committed map of host public keys whose values are lists,
+  one entry per key type the server offers, rendered as one `[address]:port key` line per key,
+  never from a scan at plan time. The `precondition` fails the plan when a server has no key in
+  the map, so a new server cannot ship a `KNOWN_HOSTS` that refuses it.
 - **A public deploying repository** prints the `known-hosts` input in its run logs, so its
-  `KNOWN_HOSTS` holds hashed lines instead (ci-deploy README, "In a public repository"): each map
-  value is the whole line `ssh-keyscan -H -p 937 -t ed25519 <address>` prints, which hashes
-  `[address]:937`, and the root joins the values as they are, without the plain prefix.
+  `KNOWN_HOSTS` holds hashed lines instead (ci-deploy README, "In a public repository"): each list
+  entry is one whole line `ssh-keyscan -H -p 937 <address>` prints, which hashes `[address]:937`,
+  and the root flattens the lists as they are, without the plain prefix.
 - **No environment.** A repository without environments (a private repository on GitHub Free)
   uses `github_actions_variable` with `repository`, `variable_name` and `value`.
 - **Variables set before the root owned them** are imported, not recreated:
@@ -369,8 +408,13 @@ resource "github_actions_environment_variable" "deploy" {
 
   The import ID is `<repository>:<environment>:<variable>` for an environment variable (a `:` in
   the environment name is written `??`) and `<repository>:<variable>` for a
-  `github_actions_variable`. Tests set `imported_variables = []` ([Tests](#tests)); empty the
-  default once the import has been applied.
+  `github_actions_variable`. Tests set `imported_variables = []` ([Tests](#tests)). A root with
+  its IDs inline may gate the blocks with a bool instead, `for_each = var.import_live_resources ?
+  toset([<id>]) : toset([])`, which the tests set to `false`. Once the import has been applied,
+  delete the `import` blocks, the variable that gates them (the bool or the list) and its setting
+  in `tests/*.tftest.hcl`: the IDs stay in git history for a state rebuild, since R2 keeps no state
+  versions. The account's `r2` root is the exception: it imports each new project's existing
+  bucket, so it keeps `imported_buckets` and empties it once each import is applied.
 
 ## When something goes wrong
 
@@ -467,6 +511,10 @@ Checked on 2026-12-10.
   <https://developers.cloudflare.com/r2/buckets/object-lifecycles/>
 - Cloudflare R2 data location (jurisdictions, fixed after creation):
   <https://developers.cloudflare.com/r2/reference/data-location/>
+- Cloudflare API, R2 list buckets (per jurisdiction, `cf-r2-jurisdiction` defaults to `default`):
+  <https://developers.cloudflare.com/api/resources/r2/subresources/buckets/methods/list>
+- Cloudflare provider source, `api_token` preferred to `CLOUDFLARE_API_TOKEN`:
+  <https://github.com/cloudflare/terraform-provider-cloudflare/blob/main/internal/provider.go>
 - Cloudflare R2 S3 API compatibility (region `auto`, conditional `PutObject`, no
   `PutBucketVersioning`): <https://developers.cloudflare.com/r2/api/s3/api/>
 - Cloudflare R2 with the Terraform AWS provider (the three `skip_*` settings):

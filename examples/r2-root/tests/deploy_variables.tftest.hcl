@@ -26,6 +26,7 @@ run "deploy_variables_are_comma_joined_with_pinned_host_keys" {
   assert {
     condition = github_actions_environment_variable.deploy["KNOWN_HOSTS"].value == join("\n", [
       "[192.0.2.10]:937 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyAAAAAAAAAAAAA",
+      "[192.0.2.10]:937 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYFixtureHostKeyOnlyNotARealKeyCCC",
       "[192.0.2.11]:937 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyBBBBBBBBBBBBB",
     ])
     error_message = "KNOWN_HOSTS must pin each address on port 937 to its committed key."
