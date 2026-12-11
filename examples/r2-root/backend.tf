@@ -5,7 +5,7 @@ terraform {
 
   backend "s3" {
     bucket = "example-tfstate"
-    key    = "r2-root/terraform.tfstate"
+    key    = "r2-root.tfstate"
     region = "auto"
     endpoints = {
       s3 = "https://0123456789abcdef0123456789abcdef.eu.r2.cloudflarestorage.com"

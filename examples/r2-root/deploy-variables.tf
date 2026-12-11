@@ -37,18 +37,18 @@ variable "web_server_ips" {
 }
 
 locals {
-  # Committed host public keys, one per address: `ssh-keyscan -p 937 -t ed25519 <address>`
+  # Committed host public keys, one list entry per key type: `ssh-keyscan -p 937 <address>`
   # from a trusted network after the server's first boot, checked against its console.
   host_public_keys = {
-    "192.0.2.10" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyAAAAAAAAAAAAA"
-    "192.0.2.11" = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyBBBBBBBBBBBBB"
+    "192.0.2.10" = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyAAAAAAAAAAAAA"]
+    "192.0.2.11" = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyBBBBBBBBBBBBB"]
   }
 
   deploy_variables = {
     WEB_SERVER_IPS = join(",", var.web_server_ips)
-    KNOWN_HOSTS = join("\n", [
-      for ip in var.web_server_ips : "[${ip}]:937 ${lookup(local.host_public_keys, ip, "")}"
-    ])
+    KNOWN_HOSTS = join("\n", flatten([
+      for ip in var.web_server_ips : [for key in lookup(local.host_public_keys, ip, []) : "[${ip}]:937 ${key}"]
+    ]))
   }
 }
 
@@ -62,8 +62,8 @@ resource "github_actions_environment_variable" "deploy" {
 
   lifecycle {
     precondition {
-      condition     = alltrue([for ip in var.web_server_ips : contains(keys(local.host_public_keys), ip)])
-      error_message = "Every address in web_server_ips needs its host public key in local.host_public_keys."
+      condition     = alltrue([for ip in var.web_server_ips : length(lookup(local.host_public_keys, ip, [])) > 0])
+      error_message = "Every address in web_server_ips needs its host public keys in local.host_public_keys."
     }
   }
 }
@@ -71,7 +71,7 @@ resource "github_actions_environment_variable" "deploy" {
 # Deploy variables set by hand before this root owned them are imported, not recreated. The
 # list is a variable because tofu test cannot plan an import against a mocked provider
 # (OpenTofu 1.13.11 crashes: "Importing is not supported in testing context"), so every test
-# file sets it to []. Empty the default once the import has been applied.
+# file sets it to []. Delete the import block and this variable once the import has been applied.
 variable "imported_variables" {
   description = "Names of existing deploy variables to import into github_actions_environment_variable.deploy"
   type        = set(string)
