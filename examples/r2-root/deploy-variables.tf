@@ -40,7 +40,10 @@ locals {
   # Committed host public keys, one list entry per key type: `ssh-keyscan -p 937 <address>`
   # from a trusted network after the server's first boot, checked against its console.
   host_public_keys = {
-    "192.0.2.10" = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyAAAAAAAAAAAAA"]
+    "192.0.2.10" = [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyAAAAAAAAAAAAA",
+      "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYFixtureHostKeyOnlyNotARealKeyCCC",
+    ]
     "192.0.2.11" = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyOnlyNotARealKeyBBBBBBBBBBBBB"]
   }
 
@@ -71,7 +74,8 @@ resource "github_actions_environment_variable" "deploy" {
 # Deploy variables set by hand before this root owned them are imported, not recreated. The
 # list is a variable because tofu test cannot plan an import against a mocked provider
 # (OpenTofu 1.13.11 crashes: "Importing is not supported in testing context"), so every test
-# file sets it to []. Delete the import block and this variable once the import has been applied.
+# file sets it to []. Delete the import block, this variable and the tests' setting of it once the
+# import has been applied.
 variable "imported_variables" {
   description = "Names of existing deploy variables to import into github_actions_environment_variable.deploy"
   type        = set(string)
